@@ -10,7 +10,7 @@ import sys
 from .context import MAX_BLOCKS
 from .model import model_settings, task_goal
 from .resources import doctor
-from .runtime import Journal, Runtime, load_workflow
+from .runtime import Journal, Runtime, read_workflow, validate_workflow
 
 
 def positive(value):
@@ -129,8 +129,12 @@ def main():
         if args.command == "doctor":
             show(doctor())
         elif args.command in ("run", "goal"):
+            channels = []
             if args.command == "run":
-                tasks, context = load_workflow(args.workflow)
+                workflow = read_workflow(args.workflow)
+                validate_workflow(workflow, args.memory_mib)
+                tasks, context = workflow["tasks"], workflow.get("context", [])
+                channels = workflow.get("channels", [])
             else:
                 tasks, context = goal_workflow(args)
             with args.events.open("x", encoding="utf-8") if args.events else nullcontext() as log:
@@ -143,7 +147,7 @@ def main():
                 journal.emit("run", workflow=workflow, system=doctor(), policy=args.policy,
                              workers=args.workers, memory_mib=args.memory_mib, model_slots=args.model_slots,
                              cgroup_root=str(args.cgroup_root) if args.cgroup_root else None)
-                summary = asyncio.run(runtime.run(tasks, context))
+                summary = asyncio.run(runtime.run(tasks, context, channels=channels))
                 journal.emit("complete", counts=summary["counts"])
             failed = any(kind != "SUCCEEDED" for kind in summary["counts"])
             if args.command == "goal" and not failed:

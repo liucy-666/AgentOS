@@ -11,7 +11,8 @@ import socket
 import sys
 import time
 
-from .context import ContextStore, receive_packet, send_packet
+from .context import ContextStore, MAX_BLOCKS, receive_packet, send_packet
+from .mailbox import Mailboxes, channel_members
 from .model import MODEL_OPERATIONS, task_goal
 from .resources import Cgroups, pressure
 from .workload import OPERATIONS
@@ -108,6 +109,82 @@ def task(raw):
     return spec
 
 
+def validate_batch(batch, memory_mib, existing=(), parent_id=None):
+    if len(existing) + len(batch) > 1024:
+        raise ValueError("workflow exceeds 1024 tasks")
+    specs = [task(raw) for raw in batch]
+    ids = {spec.id for spec in specs}
+    known = set(existing)
+    if len(ids) != len(specs) or ids & known:
+        raise ValueError("duplicate task id")
+    downstream = {key: [] for key in ids}
+    waiting = {}
+    for index, spec in enumerate(specs):
+        deps = spec.deps
+        if parent_id is not None and parent_id not in deps:
+            deps = [*deps, parent_id]
+            specs[index] = replace(spec, deps=deps)
+        unknown = set(deps) - ids - known
+        if unknown:
+            raise ValueError(f"{spec.id}: unknown dependencies {sorted(unknown)}")
+        if spec.memory_mib > memory_mib:
+            raise ValueError(f"{spec.id}: task exceeds the runtime memory admission budget")
+        batch_deps = ids.intersection(deps)
+        waiting[spec.id] = len(batch_deps)
+        for dep in batch_deps:
+            downstream[dep].append(spec.id)
+    ready = deque(key for key, count in waiting.items() if not count)
+    while ready:
+        for key in downstream[ready.popleft()]:
+            waiting[key] -= 1
+            if waiting[key] == 0:
+                ready.append(key)
+    if remaining := sorted(key for key, count in waiting.items() if count):
+        raise ValueError(f"dependency cycle involving {remaining}")
+    return specs
+
+
+def context_layout(spec, inherited_lengths):
+    indices = spec.context_indices if spec.context_indices is not None else range(len(inherited_lengths))
+    if any(index >= len(inherited_lengths) for index in indices):
+        raise ValueError(f"{spec.id}: context index out of range")
+    lengths = [inherited_lengths[index] for index in indices]
+    if len(lengths) + len(spec.append) > MAX_BLOCKS:
+        raise ValueError("context exceeds the maximum number of blocks")
+    replacements = {int(index): len(value.encode("utf-8")) for index, value in spec.replace.items()}
+    if any(index < 0 or index >= len(lengths) for index in replacements):
+        raise ValueError("context replacement index is out of range")
+    for index, length in replacements.items():
+        lengths[index] = length
+    lengths.extend(len(value.encode("utf-8")) for value in spec.append)
+    windows = {int(index): bounds for index, bounds in spec.context_windows.items()}
+    if len(windows) != len(spec.context_windows) or any(index >= len(lengths) for index in windows):
+        raise ValueError(f"{spec.id}: invalid context window index")
+    if any(end > lengths[index] for index, (_, end) in windows.items()):
+        raise ValueError("context window is outside the source block")
+    return indices, windows
+
+
+def workflow_context(workflow):
+    if not isinstance(workflow, dict) or not isinstance(workflow.get("tasks"), list) or not workflow["tasks"]:
+        raise ValueError("workflow requires a nonempty tasks list")
+    context = workflow.get("context", [])
+    if not isinstance(context, list) or any(not isinstance(item, str) for item in context):
+        raise ValueError("workflow context must be a list of strings")
+    if len(context) > MAX_BLOCKS:
+        raise ValueError("context exceeds the maximum number of blocks")
+    return context
+
+
+def validate_workflow(workflow, memory_mib):
+    context = workflow_context(workflow)
+    lengths = [len(block.encode("utf-8")) for block in context]
+    specs = validate_batch(workflow["tasks"], memory_mib)
+    for spec in specs:
+        context_layout(spec, lengths)
+    channel_members(workflow.get("channels", []), {spec.id for spec in specs})
+
+
 @dataclass
 class Agent:
     task: Task
@@ -179,6 +256,7 @@ class Runtime:
         self.pressure_threshold = pressure_threshold
         self.cgroups = Cgroups(cgroup_root)
         self.store = ContextStore(compress=compress)
+        self.mailboxes = Mailboxes([], ())
         self.agents = {}
         self.ready = deque()
         self.active = {}
@@ -192,30 +270,7 @@ class Runtime:
         self.peak_context = self.store.stats([])
 
     def register(self, batch, parent=None, common=()):
-        specs = [task(raw) for raw in batch]
-        ids = {spec.id for spec in specs}
-        if len(ids) != len(specs) or ids & self.agents.keys():
-            raise ValueError("duplicate task id")
-        if len(self.agents) + len(specs) > 1024:
-            raise ValueError("workflow exceeds 1024 tasks")
-        graph = {}
-        for index, spec in enumerate(specs):
-            deps = list(spec.deps)
-            if parent and parent.task.id not in deps:
-                deps.append(parent.task.id)
-            unknown = set(deps) - ids - self.agents.keys()
-            if unknown:
-                raise ValueError(f"{spec.id}: unknown dependencies {sorted(unknown)}")
-            if spec.memory_mib > self.memory_mib:
-                raise ValueError(f"{spec.id}: task exceeds the runtime memory admission budget")
-            graph[spec.id] = set(deps) & ids
-            specs[index] = replace(spec, deps=deps)
-        remaining = set(ids)
-        while remaining:
-            satisfied = {key for key in remaining if not graph[key] & remaining}
-            if not satisfied:
-                raise ValueError(f"dependency cycle involving {sorted(remaining)}")
-            remaining -= satisfied
+        specs = validate_batch(batch, self.memory_mib, self.agents, parent.task.id if parent else None)
         inherited = parent.context if parent else common
         agents = []
         for spec in specs:
@@ -231,14 +286,9 @@ class Runtime:
         self.track_context()
 
     def context_for(self, spec, inherited):
-        if spec.context_indices is not None:
-            if any(index >= len(inherited) for index in spec.context_indices):
-                raise ValueError(f"{spec.id}: context index out of range")
-            inherited = tuple(inherited[index] for index in spec.context_indices)
-        blocks = list(self.store.fork(inherited, append=spec.append, replace=spec.replace))
-        windows = {int(index): bounds for index, bounds in spec.context_windows.items()}
-        if len(windows) != len(spec.context_windows) or any(index >= len(blocks) for index in windows):
-            raise ValueError(f"{spec.id}: invalid context window index")
+        indices, windows = context_layout(spec, [block.logical_bytes for block in inherited])
+        selected = tuple(inherited[index] for index in indices)
+        blocks = list(self.store.fork(selected, append=spec.append, replace=spec.replace))
         for index, (start, end) in windows.items():
             blocks[index] = self.store.window(blocks[index], start, end)
         return tuple(blocks)
@@ -304,6 +354,7 @@ class Runtime:
             self.ready.append(agent.task.id)
         if state in TERMINAL:
             agent.context = ()
+            self.mailboxes.discard(agent.task.id)
         self.journal.emit("state", id=agent.task.id, previous=previous, state=state,
                           attempt=agent.attempts, **details)
 
@@ -351,11 +402,12 @@ class Runtime:
     def choose(self):
         if not self.ready or len(self.active) >= self.workers:
             return None
-        psi = pressure() if self.policy == "aware" else {}
-        if self.policy == "aware" and self.cgroups.root:
+        psi_enabled = self.policy == "aware" and self.pressure_threshold is not None
+        psi = pressure() if psi_enabled else {}
+        if psi_enabled and self.cgroups.root:
             for kind, value in pressure(self.cgroups.root).items():
                 psi[kind] = max(psi.get(kind, 0), value)
-        if self.capacity.active and psi.get("memory", 0.0) >= self.pressure_threshold:
+        if self.capacity.active and "memory" in psi and psi["memory"] >= self.pressure_threshold:
             return None
         active = [self.agents[key].task for key in self.active]
         reserved = sum(spec.memory_mib for spec in active)
@@ -365,7 +417,8 @@ class Runtime:
                       and self.capacity.admits(self.agents[key].task)
                       and (self.agents[key].task.resource != "model" or model_count < self.model_slots)]
         tool_count = sum(spec.resource == "tool" for spec in self.capacity.active.values())
-        if max(psi.get("cpu", 0), psi.get("io", 0)) >= self.pressure_threshold:
+        tool_pressure = [psi[kind] for kind in ("cpu", "io") if kind in psi]
+        if tool_pressure and max(tool_pressure) >= self.pressure_threshold:
             tool_limit = max(1, self.capacity.workers // 2)
             if tool_count >= tool_limit:
                 candidates = [agent for agent in candidates if agent.task.resource == "model"]
@@ -400,7 +453,11 @@ class Runtime:
                           pressure_avg10=psi)
         return chosen
 
-    async def run(self, raw, context=(), snapshot=None):
+    async def run(self, raw, context=(), snapshot=None, *, channels=None):
+        raw = list(raw)
+        if channels is not None:
+            ids = {spec["id"] for spec in raw if isinstance(spec, dict) and isinstance(spec.get("id"), str)}
+            self.mailboxes = Mailboxes(channels, ids)
         with self.store:
             common = self.store.fork(append=context)
             if snapshot:
@@ -688,17 +745,48 @@ class Runtime:
             elif message.get("type") == "progress":
                 self.journal.emit("progress", id=agent.task.id, attempt=agent.attempts, **(payload or {}))
                 self.save()
+            elif message.get("type") == "peer":
+                await self.peer_request(agent, channel, payload)
             elif message.get("type") == "result":
                 return {**(payload or {}), **message}
             else:
                 raise WorkerFailure("unexpected worker message")
 
+    async def peer_request(self, agent, channel, payload):
+        sender = agent.task.id
+        try:
+            if not isinstance(payload, dict):
+                raise ValueError("peer request must be an object")
+            name = payload.get("channel")
+            action = payload.get("action")
+            if action == "send":
+                target = payload.get("to")
+                self.mailboxes.authorize(name, sender)
+                if not isinstance(target, str) or target not in self.agents or self.agents[target].state in TERMINAL:
+                    raise ValueError("peer recipient is unavailable")
+                size = self.mailboxes.send(name, sender, target, payload["value"])
+                result = {"queued": True}
+                origin = sender
+            elif action == "recv":
+                result, size = await self.mailboxes.receive(name, sender, payload.get("timeout", 2))
+                origin, target = result["sender"], sender
+            else:
+                raise ValueError("unknown peer operation")
+        except (ValueError, KeyError) as error:
+            send_packet(channel, {"type": "peer_reply", "error": str(error)})
+            return
+        self.journal.emit(f"peer_{action}", id=sender, attempt=agent.attempts, channel=name,
+                          sender=origin, recipient=target, bytes=size)
+        self.save()
+        send_packet(channel, {"type": "peer_reply"}, result)
+
+
+def read_workflow(path):
+    workflow = json.loads(Path(path).read_text(encoding="utf-8"))
+    workflow_context(workflow)
+    return workflow
+
 
 def load_workflow(path):
-    workflow = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(workflow, dict) or not isinstance(workflow.get("tasks"), list) or not workflow["tasks"]:
-        raise ValueError("workflow must contain a nonempty tasks list")
-    context = workflow.get("context", [])
-    if not isinstance(context, list) or any(not isinstance(block, str) for block in context):
-        raise ValueError("workflow context must be a list of strings")
-    return workflow["tasks"], context
+    workflow = read_workflow(path)
+    return workflow["tasks"], workflow.get("context", [])

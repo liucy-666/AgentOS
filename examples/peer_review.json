@@ -1,0 +1,27 @@
+{
+  "channels": [{"name": "review", "members": ["coder", "reviewer"]}],
+  "tasks": [
+    {
+      "id": "coder",
+      "op": "peer_exchange",
+      "args": {
+        "steps": [
+          {"action": "send", "channel": "review", "to": "reviewer", "value": {"proposal": "Use Unicode case folding"}},
+          {"action": "recv", "channel": "review", "expect": {"sender": "reviewer", "value": {"request": "Add a sharp-s example"}}},
+          {"action": "send", "channel": "review", "to": "reviewer", "value": {"example": "Straße -> strasse"}}
+        ]
+      }
+    },
+    {
+      "id": "reviewer",
+      "op": "peer_exchange",
+      "args": {
+        "steps": [
+          {"action": "recv", "channel": "review", "expect": {"sender": "coder", "value": {"proposal": "Use Unicode case folding"}}},
+          {"action": "send", "channel": "review", "to": "coder", "value": {"request": "Add a sharp-s example"}},
+          {"action": "recv", "channel": "review", "expect": {"sender": "coder", "value": {"example": "Straße -> strasse"}}}
+        ]
+      }
+    }
+  ]
+}

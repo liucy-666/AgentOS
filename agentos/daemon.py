@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .resources import Cgroups
-from .runtime import Capacity, Journal, Runtime, TERMINAL
+from .runtime import Capacity, Journal, Runtime, TERMINAL, validate_workflow
 
 
 MAX_LINE = 64 * 1024 * 1024
@@ -135,7 +135,8 @@ class Service:
             "AND json_extract(data,'$.event')='model_usage' ORDER BY seq DESC LIMIT 1", (key,),
         ).fetchone()
         runtime = Runtime(journal, workers=options["workers"], memory_mib=self.options.memory_mib,
-                          model_slots=options["model_slots"], policy=options["policy"], compress=True,
+                          model_slots=options["model_slots"], policy=options["policy"],
+                          compress=not self.options.no_compression, pressure_threshold=self.options.memory_pressure,
                           cgroup_root=self.options.cgroup_root, capacity=self.capacity,
                           checkpoint=journal.checkpoint, backends=self.backends, token_budget=options.get("token_budget"),
                           used_tokens=(previous_usage[0] or 0) if previous_usage else 0)
@@ -153,8 +154,11 @@ class Service:
             remaining = options.get("wall_seconds")
             if remaining is not None:
                 remaining = max(0.0, remaining - (time.time() - row["created"]))
-            result = await asyncio.wait_for(runtime.run(workflow["tasks"], workflow.get("context", []),
-                                            json.loads(row["snapshot"]) if row["snapshot"] else None), remaining)
+            result = await asyncio.wait_for(runtime.run(
+                workflow["tasks"], workflow.get("context", []),
+                json.loads(row["snapshot"]) if row["snapshot"] else None,
+                channels=workflow.get("channels", []),
+            ), remaining)
             status = "SUCCEEDED" if set(result["counts"]) <= {"SUCCEEDED"} else "FAILED"
             journal.emit("complete", counts=result["counts"], status=status)
             journal.checkpoint(runtime.snapshot(), status, result)
@@ -192,11 +196,7 @@ class Service:
 
     def submit(self, request):
         workflow = request.get("workflow")
-        if not isinstance(workflow, dict) or not isinstance(workflow.get("tasks"), list) or not workflow["tasks"]:
-            raise ValueError("workflow requires a nonempty tasks list")
-        context = workflow.get("context", [])
-        if not isinstance(context, list) or any(not isinstance(item, str) for item in context):
-            raise ValueError("workflow context must be a list of strings")
+        validate_workflow(workflow, self.options.memory_mib)
         options = {"workers": request.get("workers"), "model_slots": request.get("model_slots"),
                    "policy": request.get("policy", "aware"), "token_budget": request.get("token_budget"),
                    "wall_seconds": request.get("wall_seconds")}
@@ -343,11 +343,16 @@ def main():
     parser.add_argument("--per-workflow-workers", type=int, default=2)
     parser.add_argument("--model-slots", type=int, default=2)
     parser.add_argument("--memory-mib", type=int, default=768)
+    parser.add_argument("--memory-pressure", type=float, default=10.0, metavar="PERCENT",
+                        help="PSI some avg10 threshold for CPU, memory and I/O (default: 10)")
+    parser.add_argument("--no-compression", action="store_true", help="keep context blocks uncompressed")
     parser.add_argument("--cgroup-root", type=Path, default=os.environ.get("AGENTOS_CGROUP_ROOT"))
     args = parser.parse_args()
     if (not 1 <= args.per_workflow_workers <= args.workers or not 1 <= args.model_slots <= args.workers
             or args.memory_mib < 32):
         parser.error("invalid daemon capacity")
+    if not 0 <= args.memory_pressure <= 100:
+        parser.error("--memory-pressure must be in [0, 100]")
     try:
         asyncio.run(serve(args))
     except (ValueError, OSError) as error:

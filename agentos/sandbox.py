@@ -80,6 +80,7 @@ def run_sandbox(workspace, args, *, enabled):
         with subprocess.Popen(command, stdin=input_stream, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
             output = child.stdout.read(1024 * 1024 + 1)
             if len(output) > 1024 * 1024:
+                child.kill()
                 raise ValueError("sandbox response exceeds 1 MiB")
             returncode = child.wait()
     try:

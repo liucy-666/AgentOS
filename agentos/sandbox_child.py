@@ -1,6 +1,7 @@
 """Read, search, or run an argv inside the isolated workspace."""
 
 import ast
+from difflib import unified_diff
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,11 @@ def dispatch(request):
             return {"returncode": 125, "output": "replacement must match exactly one source fragment"}
         after = before.replace(old, new, 1)
         path.write_text(after, encoding="utf-8")
-        return {**run_command(request["argv"]), "before": before, "after": after}
+        name = path.relative_to(WORK).as_posix()
+        diff = unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                            f"a/{name}", f"b/{name}")
+        patch = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in diff)
+        return {**run_command(request["argv"]), "patch": patch}
     raise ValueError(f"unknown sandbox action {action!r}")
 
 

@@ -31,6 +31,17 @@ def main():
             )
             request = {**(payload or {}), **fields}
             request["emit"] = lambda kind, values: send_packet(channel, {"type": kind}, values)
+
+            def peer(action, name, **values):
+                send_packet(channel, {"type": "peer"}, {"action": action, "channel": name, **values})
+                reply, result, _ = receive_packet(channel)
+                if reply.get("type") != "peer_reply":
+                    raise ValueError("unexpected peer response")
+                if "error" in reply:
+                    raise ValueError(reply["error"])
+                return result
+
+            request["peer"] = peer
             result = OPERATIONS[request["op"]](request, chunks)
             send_packet(channel, {"type": "result", "ok": True}, result)
         except Exception as error:

@@ -1,7 +1,5 @@
 """Repair workflow over a read-only repository and sandboxed test runs."""
 
-import difflib
-
 from .model import complete, json_object
 from .sandbox import run_sandbox
 
@@ -87,13 +85,8 @@ def repository_verify(request, _chunks):
         "action": "replace_and_exec", "path": options["path"], "argv": options["argv"], **candidate,
     }, enabled=request["sandbox_enabled"])
     passed = result["returncode"] == 0
-    if passed:
-        path = options["path"]
-        result["patch"] = "".join(difflib.unified_diff(result["before"].splitlines(keepends=True),
-                                                       result["after"].splitlines(keepends=True),
-                                                       f"a/{path}", f"b/{path}"))
-    result.pop("before", None)
-    result.pop("after", None)
+    if not passed:
+        result.pop("patch", None)
     result["passed"] = passed
     if passed:
         return {"result": result}

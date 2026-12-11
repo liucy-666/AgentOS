@@ -240,6 +240,7 @@ def measure_stress(directory, workspace, repetitions, cgroup):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=PROJECT / "ccfa-workfiles/checks/more-itertools-repair")
+    parser.add_argument("--workspace-revision", help="Git revision recorded when exporting the workspace")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--repetitions", type=int, default=3)
     variant = parser.add_mutually_exclusive_group()
@@ -257,6 +258,9 @@ def main():
     if not cgroup and not args.context_only:
         parser.error("repository and fault trials require a delegated cgroup via scripts/with-cgroup.sh")
     workspace = args.workspace.resolve(strict=True)
+    upstream = args.workspace_revision
+    if upstream is None:
+        upstream = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=workspace, text=True).strip()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:
         if args.context_only:
@@ -267,7 +271,7 @@ def main():
             runs = run_matrix(Path(scratch), workspace, args.repetitions, cgroup)
             faults = measure_faults(Path(scratch), cgroup)
     result = {"kernel": platform.release(), "python": platform.python_version(),
-              "upstream": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=workspace, text=True).strip(),
+              "upstream": upstream,
               "runs": runs}
     if args.context_only:
         result["summary"] = {case: {field: median(run[field] for run in runs if run["layout"] == case)

@@ -35,7 +35,7 @@ bash scripts/demo-repository.sh
 
 ```bash
 python3 -m agentos goal '分别分析 Unicode 标签的大小写和兼容字符问题，汇总修复建议' \
-  --context-file examples/labels.py --policy aware --model-slots 2 --live --events goal.jsonl
+  --context-file agentos/_example_labels.py --policy aware --model-slots 2 --live --events goal.jsonl
 python3 -m agentos pstree goal.jsonl
 ```
 
@@ -97,6 +97,18 @@ python3 -m benchmarks.context_storage
 ```
 
 工作流 JSON 包含 `tasks`，以及可选的公共 `context` 文本块。任务至少填写 `id` 和 `op`。可用字段包括 `deps`、`args`、`retries`、`timeout`、`memory_mib`、`cpu_seconds`、`cpu_percent`、`pids_max`、`io_max`、`resource`、`priority`、`context_indices`、`context_windows`、`append` 和 `replace`。任务失败时进程退出码为 1，工作流或运行配置错误时为 2。
+
+### 同级 Agent 在线评审
+
+启动守护进程，再在另一个终端提交演示。Coder 会发送方案，Reviewer 回传评审意见，Coder 随后补交例子。两个任务的 Worker 在协作期间同时运行。
+
+```bash
+agentosd --workers 2 --per-workflow-workers 2
+agentctl submit examples/peer_review.json --workers 2 --policy fifo
+agentctl watch <工作流ID>
+```
+
+可用 `python3 -m agentos run examples/peer_review.json --workers 2 --policy fifo` 运行同一个演示。工作流在 `channels` 中声明同一工作流内的成员。在线提交会在写入 SQLite 前校验任务、依赖图、上下文和通道。守护进程支持 `--memory-pressure PERCENT` 和 `--no-compression`。前者设置感知策略使用的 CPU、内存和 I/O PSI 阈值。
 
 ## 实现
 

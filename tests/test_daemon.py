@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,8 @@ class DaemonAcceptance(unittest.TestCase):
 
     def start(self):
         args = [sys.executable, "-B", "-m", "agentos.daemon", "--socket", self.socket,
-                "--database", self.database, "--workers", "2", "--per-workflow-workers", "1"]
+                "--database", self.database, "--workers", "2", "--per-workflow-workers", "1",
+                "--memory-pressure", "77", "--no-compression"]
         if os.environ.get("AGENTOS_TEST_CGROUP"):
             args += ["--cgroup-root", os.environ["AGENTOS_TEST_CGROUP"]]
         process = subprocess.Popen(args, cwd=PROJECT, stdout=self.log, stderr=subprocess.STDOUT)
@@ -116,6 +118,43 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertEqual(self.inspect(key, "long")["state"], "CANCELLED")
         self.assertEqual(self.inspect(key, "after")["state"], "CANCELLED")
 
+    def test_submit_rejects_invalid_workflows_before_sqlite_insert(self):
+        cases = [
+            ([{"id": "a", "op": "unknown"}], "unknown operation"),
+            ([{"id": "a", "op": "sleep", "deps": ["missing"]}], "unknown dependencies"),
+            ([{"id": "a", "op": "sleep", "deps": ["b"]},
+              {"id": "b", "op": "sleep", "deps": ["a"]}], "dependency cycle"),
+            ([{"id": "a", "op": "sleep", "context_windows": {"0": [0, 50]}}], "outside the source block"),
+        ]
+        for tasks, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.request("submit", workflow={"tasks": tasks, "context": ["short"]})
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM workflows").fetchone()[0], 0)
+
+    def test_peer_review_online_with_large_message_and_membership_check(self):
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_text(encoding="utf-8"))
+        workflow["context"] = ["x" * 65536]
+        proposal = {"proposal": "x" * 20000}
+        workflow["tasks"][0]["args"]["steps"][0]["value"] = proposal
+        workflow["tasks"][1]["args"]["steps"][0]["expect"]["value"] = proposal
+        key = self.request("submit", workflow=workflow, policy="fifo", workers=2)["id"]
+        events = self.events(key)
+        self.assertEqual(self.inspect(key, "coder")["state"], "SUCCEEDED")
+        self.assertEqual(self.inspect(key, "reviewer")["result"]["received"][0]["value"], proposal)
+        sent = [row for row in events if row["event"] == "peer_send"]
+        self.assertEqual([(row["sender"], row["recipient"]) for row in sent],
+                         [("coder", "reviewer"), ("reviewer", "coder"), ("coder", "reviewer")])
+        self.assertGreater(sent[0]["bytes"], 16 * 1024)
+        self.assertNotIn("value", sent[0])
+        self.assertEqual(max(row["stored_payload_bytes"] for row in events if row["event"] == "context"), 65536)
+
+        other = self.submit([{"id": "intruder", "op": "peer_exchange", "args": {"steps": [
+            {"action": "send", "channel": "review", "to": "coder", "value": "outside"},
+        ]}}])
+        self.events(other)
+        self.assertIn("not a member", self.inspect(other, "intruder")["error"])
+
     @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"),
                          "requires a delegated cgroup and bubblewrap")
     def test_sandbox_workspace_network_and_pids_controller(self):
@@ -141,6 +180,41 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertFalse((workspace / "scratch").exists())
         limits = next(row["cgroup"] for row in events if row["event"] == "worker_limits")
         self.assertEqual(limits["pids.max"], "16")
+
+    @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"),
+                         "requires a delegated cgroup and bubblewrap")
+    def test_sandbox_large_source_returns_only_a_small_patch(self):
+        workspace = Path(self.directory.name) / "large-source"
+        workspace.mkdir()
+        path = workspace / "large.py"
+        source = "# unaffected source line\n" * 30000 + "value = 'old'"
+        path.write_text(source, encoding="utf-8")
+        key = self.submit([{"id": "patch", "op": "sandbox", "args": {
+            "workspace": str(workspace), "action": "replace_and_exec", "path": "large.py",
+            "old": "'old'", "new": "'new'",
+            "argv": ["python3", "-c", "from large import value; assert value == 'new'"],
+        }}])
+        self.events(key)
+        result = self.inspect(key, "patch")["result"]
+        self.assertEqual(result["returncode"], 0)
+        self.assertIn("+value = 'new'\n\\ No newline at end of file", result["patch"])
+        self.assertLess(len(result["patch"]), 1024)
+        self.assertEqual(path.read_text(encoding="utf-8"), source)
+
+    @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"),
+                         "requires a delegated cgroup and bubblewrap")
+    def test_sandbox_response_overflow_terminates_worker_and_releases_cgroup(self):
+        workspace = Path(self.directory.name) / "large-line"
+        workspace.mkdir()
+        (workspace / "large.txt").write_text("before" + "x" * 600000, encoding="utf-8")
+        key = self.submit([{"id": "patch", "op": "sandbox", "args": {
+            "workspace": str(workspace), "action": "replace_and_exec", "path": "large.txt",
+            "old": "before", "new": "after", "argv": ["python3", "-c", "pass"],
+        }}])
+        events = self.events(key)
+        self.assertIn("sandbox response exceeds 1 MiB", self.inspect(key, "patch")["error"])
+        path = next(row["cgroup_path"] for row in events if row["event"] == "worker_start")
+        self.assertFalse(Path(path).exists())
 
 
 if __name__ == "__main__":

@@ -6,8 +6,7 @@ import os
 from pathlib import Path
 import time
 
-from examples.labels import normalize_label
-
+from ._example_labels import normalize_label
 from .model import MODEL_OPERATIONS
 from .repository import repository_feedback, repository_plan, repository_propose, repository_verify
 from .sandbox import sandbox
@@ -52,6 +51,25 @@ def memory_probe(request, chunks):
 
 def spawn(request, chunks):
     return control({"spawned": True}, request["args"]["children"])
+
+
+def peer_exchange(request, chunks):
+    steps = request["args"]["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
+        raise ValueError("peer_exchange expects 1 to 32 steps")
+    received = []
+    for step in steps:
+        action, name = step["action"], step["channel"]
+        if action == "send":
+            request["peer"]("send", name, to=step["to"], value=step["value"])
+        elif action == "recv":
+            message = request["peer"]("recv", name, timeout=step.get("timeout", 2))
+            if "expect" in step and message != step["expect"]:
+                raise ValueError("unexpected message from peer")
+            received.append(message)
+        else:
+            raise ValueError("peer_exchange step must send or receive")
+    return control({"received": received})
 
 
 SAMPLE_INPUTS = ["  Straße  ", "ﬀ", "  OpenEuler ", ""]
@@ -107,13 +125,13 @@ def integrate(request, chunks):
     patched = original.replace(".lower()", f".{variant}()")
     patch = "".join(difflib.unified_diff(
         original.splitlines(keepends=True), patched.splitlines(keepends=True),
-        "a/examples/labels.py", "b/examples/labels.py",
+        "a/agentos/_example_labels.py", "b/agentos/_example_labels.py",
     ))
     return control({"patch": patch})
 
 
 OPERATIONS = {operation.__name__: operation for operation in (
-    read_context, sleep, crash_once, crash, cpu_bound, memory_probe, spawn,
+    read_context, sleep, crash_once, crash, cpu_bound, memory_probe, spawn, peer_exchange,
     plan, analyze, propose, verify, integrate, sandbox,
     repository_plan, repository_feedback, repository_propose, repository_verify,
 )}
