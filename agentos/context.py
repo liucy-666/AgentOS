@@ -1,4 +1,4 @@
-"""Immutable Linux-backed context blocks and the worker bootstrap protocol."""
+"""Immutable Linux-backed context blocks and worker IPC."""
 
 import array
 import fcntl
@@ -11,8 +11,22 @@ from dataclasses import dataclass
 
 
 MAX_PACKET = 64 * 1024
+INLINE_PAYLOAD = 16 * 1024
+MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_BLOCKS = 128
 SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+
+
+def sealed_memfd(name, data):
+    fd = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(data)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 @dataclass(frozen=True)
@@ -40,14 +54,7 @@ class ContextStore:
         packed = zlib.compress(data, level=1) if self.compress else data
         compressed = len(packed) < len(data)
         payload = packed if compressed else data
-        fd = os.memfd_create("agentos-context", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
-        try:
-            with os.fdopen(os.dup(fd), "wb") as stream:
-                stream.write(payload)
-            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
-        except BaseException:
-            os.close(fd)
-            raise
+        fd = sealed_memfd("agentos-context", payload)
         block = Block(fd, len(data), len(payload), compressed)
         self.blocks.append(block)
         return block
@@ -84,47 +91,90 @@ class ContextStore:
         }
 
 
-def packet(value):
-    encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    if len(encoded) > MAX_PACKET:
-        raise ValueError("control packet exceeds 64 KiB")
-    return encoded
+def json_bytes(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-def send_boot(channel, fields, blocks):
-    channel.settimeout(0.5)
+def send_packet(channel, fields, payload=None, *, blocks=()):
+    """Send inline metadata and, for large JSON payloads, one sealed descriptor."""
+    frame = {"fields": fields}
     descriptors = array.array("i", (block.fd for block in blocks))
-    metadata = [[block.stored_bytes, block.compressed] for block in blocks]
-    ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)] if blocks else []
-    channel.sendmsg([packet({**fields, "blocks": metadata})], ancillary)
-    channel.settimeout(None)
+    if blocks:
+        frame["blocks"] = [[block.stored_bytes, block.compressed] for block in blocks]
+    payload_data = None if payload is None else json_bytes(payload)
+    payload_fd = None
+    try:
+        if payload_data is not None and len(payload_data) > MAX_PAYLOAD:
+            raise ValueError("IPC payload exceeds 16 MiB")
+        if payload_data is not None and len(payload_data) > INLINE_PAYLOAD:
+            payload_fd = sealed_memfd("agentos-ipc", payload_data)
+            descriptors.append(payload_fd)
+            frame["payload_bytes"] = len(payload_data)
+        elif payload is not None:
+            frame["payload"] = payload
+        control = json_bytes(frame)
+        if len(control) > MAX_PACKET:
+            raise ValueError("IPC control packet exceeds 64 KiB")
+        ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)] if descriptors else []
+        if channel.sendmsg([control], ancillary) != len(control):
+            raise OSError("incomplete IPC control packet")
+    finally:
+        if payload_fd is not None:
+            os.close(payload_fd)
 
 
-def receive_boot(channel, on_metadata):
+def read_sealed(fd, size, *, compressed=False):
+    if type(size) is not int or size < 0 or os.fstat(fd).st_size != size:
+        raise ValueError("IPC descriptor size does not match its metadata")
+    if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & SEALS != SEALS:
+        raise ValueError("IPC descriptor is not sealed")
+    if not size:
+        return b""
+    with mmap.mmap(fd, size, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ) as view:
+        return zlib.decompress(view) if compressed else view[:]
+
+
+def receive_packet(channel, *, allow_context=False, on_metadata=None):
     fds = array.array("i")
+    max_descriptors = 1 + (MAX_BLOCKS if allow_context else 0)
     data, messages, flags, _ = channel.recvmsg(
-        MAX_PACKET, socket.CMSG_SPACE(MAX_BLOCKS * fds.itemsize), socket.MSG_CMSG_CLOEXEC
+        MAX_PACKET, socket.CMSG_SPACE(max_descriptors * fds.itemsize), socket.MSG_CMSG_CLOEXEC
     )
     for level, kind, content in messages:
         if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
             fds.frombytes(content[: len(content) - len(content) % fds.itemsize])
     try:
-        if not data or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
-            raise ValueError("invalid worker bootstrap packet")
-        fields = json.loads(data)
-        metadata = fields.pop("blocks")
-        if len(metadata) != len(fds):
-            raise ValueError("context descriptor count mismatch")
-        on_metadata(fields)
+        if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise ValueError("truncated IPC control packet or descriptor list")
+        if not data:
+            raise EOFError("worker closed IPC")
+        frame = json.loads(data)
+        if not isinstance(frame, dict) or not isinstance(frame.get("fields"), dict):
+            raise ValueError("IPC packet requires a metadata object")
+        fields = frame["fields"]
+        blocks = frame.get("blocks", [])
+        if not isinstance(blocks, list) or len(blocks) > MAX_BLOCKS or (blocks and not allow_context):
+            raise ValueError("invalid IPC context descriptor metadata")
+        offloaded = "payload_bytes" in frame
+        if len(fds) != len(blocks) + int(offloaded):
+            raise ValueError("IPC descriptor count does not match its metadata")
+        if on_metadata is not None:
+            on_metadata(fields)
+        payload = frame.get("payload")
+        if offloaded:
+            size = frame["payload_bytes"]
+            if "payload" in frame or type(size) is not int or not INLINE_PAYLOAD < size <= MAX_PAYLOAD:
+                raise ValueError("invalid IPC payload size")
+            payload = json.loads(read_sealed(fds[-1], size))
+        if payload is not None and not isinstance(payload, dict):
+            raise ValueError("IPC payload must be an object")
         chunks = []
-        for fd, (size, compressed) in zip(fds, metadata):
-            if size:
-                with mmap.mmap(fd, size, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ) as view:
-                    payload = zlib.decompress(view) if compressed else view[:]
-            else:
-                payload = b""
-            chunks.append(payload)
-        return fields, chunks
+        for fd, metadata in zip(fds, blocks):
+            if not isinstance(metadata, list) or len(metadata) != 2 or type(metadata[1]) is not bool:
+                raise ValueError("invalid IPC context block metadata")
+            size, compressed = metadata
+            chunks.append(read_sealed(fd, size, compressed=compressed))
+        return fields, payload, chunks
     finally:
         for fd in fds:
             os.close(fd)

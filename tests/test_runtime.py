@@ -118,6 +118,23 @@ class RuntimeAcceptance(unittest.TestCase):
         self.assertEqual(set(summary["states"]), {"parent"})
         self.assertIn("dependency cycle", summary["states"]["parent"]["error"])
 
+    def test_large_boot_and_worker_reply_with_context_descriptors(self):
+        text = "AgentOS 大载荷\n" * 10_000
+        encoded = text.encode("utf-8")
+        self.assertGreater(len(encoded), 64 * 1024)
+        summary, events = run([{
+            "id": "parent", "op": "spawn", "args": {"children": [
+                {"id": "child", "op": "read_context", "append": [text]},
+            ]},
+        }], ["shared"])
+        self.assertEqual(summary["counts"], {"SUCCEEDED": 2})
+        self.assertEqual(summary["states"]["child"]["result"], {
+            "sha256": [hashlib.sha256(chunk).hexdigest() for chunk in (b"shared", encoded)],
+            "lengths": [len(b"shared"), len(encoded)],
+        })
+        self.assertEqual([event["id"] for event in events if event["event"] == "worker_limits"],
+                         ["parent", "child"])
+
     @unittest.skipUnless(os.getenv("AGENTOS_TEST_CGROUP"), "requires an already delegated cgroup v2 subtree")
     def test_real_cgroup_limits_and_cleanup(self):
         root = Path(os.environ["AGENTOS_TEST_CGROUP"])

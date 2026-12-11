@@ -18,6 +18,8 @@ python3 -m agentos pstree goal.jsonl
 
 自定义 JSON 工作流也可以使用 `model` 和 `delegate` 操作，通过 `args.goal` 指定目标。这两种操作都计入 `--model-slots`。`model` 读取分配的文本块和依赖结果，返回文本。`delegate` 进一步生成依赖图。任务可用 `context_indices` 选择继承的块，索引从 0 开始，空列表表示不接收继承块。
 
+`delegate` 派生的分支及汇总任务继承父任务的 CPU、内存、超时和重试设置，每个任务独立执行限额。规划和分支报告优先请求 JSON 模式。若模型端点明确拒绝 `response_format`，运行时去掉该参数重新请求一次，再校验 JSON 输出。
+
 ## 明早验收
 
 在 Windows 上启动 Docker Desktop，然后打开 PowerShell。
@@ -69,5 +71,5 @@ python3 -m benchmarks.context_storage
 
 - **状态机与调度**。等待、就绪、运行、成功、失败和跳过均可从日志回放。Worker 返回的派生任务先通过依赖和环检查，再提交到运行时。FIFO 和感知策略共用 Worker 数、内存预算和模型并发约束。感知策略还参考 Linux 内存 PSI、任务优先级、直接下游数量、共享块及等待时间。
 - **进程隔离与容错**。任务每次尝试都有独立 Worker 和进程组。调度器在超时后终止并回收 Worker，在预算内用原有任务输入和上下文重试。终态失败只传播到依赖分支。事件日志用于查询和复验，运行时重启后的持久化恢复尚未实现。
-- **上下文和通信**。Unix 域 `SOCK_SEQPACKET` 传递控制和有界结果消息。大文本保存在封存的 `memfd`，通过 `SCM_RIGHTS` 传递文件描述符。子任务继承共享块，追加或替换时只分配自己的块。依赖任务通过调度器转发结果。上下文按活动引用回收，可用 `--no-compression` 关闭压缩。
+- **上下文和通信**。Unix 域 `SOCK_SEQPACKET` 承载最大 64 KiB 的控制包。请求参数、依赖结果和 Worker 回复超过 16 KiB 时，改用 `SCM_RIGHTS` 传递封存的 `memfd`，单个 JSON 载荷上限为 16 MiB。接收方校验文件大小和封存标志后解码。子任务继承共享块，追加或替换时只分配自己的块。上下文按活动引用回收，可用 `--no-compression` 关闭压缩。
 - **范围**。默认软件维护示例使用可信内置 Worker 和 Mock 推理，`goal` 入口通过配置的模型服务执行分支。GPU KV Cache 和针对不可信程序的沙箱属于正式参赛版。

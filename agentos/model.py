@@ -66,22 +66,33 @@ def complete(system, payload, timeout, *, json_output=False):
     if urllib.parse.urlsplit(url).hostname == "api.deepseek.com":
         params["max_tokens"] = 2048
         params["thinking"] = {"type": "disabled"}
-        if json_output:
-            params["response_format"] = {"type": "json_object"}
     else:
         params["max_completion_tokens"] = 1536
-    body = json.dumps(params, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    if api_key:
-        request.add_unredirected_header("Authorization", f"Bearer {api_key}")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            response_body = response.read(MAX_MODEL_REPLY_BYTES + 1)
-    except urllib.error.HTTPError as error:
-        error.close()
-        raise ValueError(f"model endpoint returned HTTP {error.code}") from error
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise ValueError("model endpoint unreachable or timed out") from error
+    if json_output:
+        params["response_format"] = {"type": "json_object"}
+    while True:
+        body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        if api_key:
+            request.add_unredirected_header("Authorization", f"Bearer {api_key}")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                response_body = response.read(MAX_MODEL_REPLY_BYTES + 1)
+            break
+        except urllib.error.HTTPError as error:
+            with error:
+                detail = ""
+                if "response_format" in params and error.code in (400, 422):
+                    detail = error.read(4096).decode("utf-8", errors="replace").lower()
+            if "response_format" in detail and any(marker in detail for marker in (
+                "not supported", "does not support", "unsupported", "unknown", "unrecognized",
+                "not allowed", "not permitted", "extra_forbidden",
+            )):
+                del params["response_format"]
+                continue
+            raise ValueError(f"model endpoint returned HTTP {error.code}") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise ValueError("model endpoint unreachable or timed out") from error
     if len(response_body) > MAX_MODEL_REPLY_BYTES:
         raise ValueError("model response exceeds 256 KiB")
     try:
@@ -134,6 +145,7 @@ def delegate(request, chunks):
 
     prefix = request["id"]
     ids = [f"{prefix}.{index + 1}" for index in range(len(branches))]
+    budget = {name: request[name] for name in ("cpu_seconds", "cpu_percent", "memory_mib", "timeout", "retries")}
     children = []
     for index, branch in enumerate(branches):
         if not isinstance(branch, dict):
@@ -143,12 +155,12 @@ def delegate(request, chunks):
         children.append({
             "id": ids[index], "op": "model", "deps": [ids[dep] for dep in dependencies],
             "args": {"goal": task_goal(branch), "branch_report": True}, "context_indices": context_indices,
-            "timeout": request["timeout"], "memory_mib": request["memory_mib"],
+            **budget,
         })
     children.append({
         "id": f"{prefix}.summary", "op": "model", "deps": ids,
         "args": {"goal": goal, "summarize": True}, "context_indices": [],
-        "timeout": request["timeout"], "memory_mib": request["memory_mib"],
+        **budget,
     })
     return {"result": {"branches": ids}, "spawn": children}
 

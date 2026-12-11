@@ -11,7 +11,7 @@ import socket
 import sys
 import time
 
-from .context import MAX_PACKET, ContextStore, send_boot
+from .context import ContextStore, receive_packet, send_packet
 from .model import MODEL_OPERATIONS, task_goal
 from .resources import Cgroups, pressure
 from .workload import OPERATIONS
@@ -188,7 +188,7 @@ class Runtime:
                               op=spec.op, resource=spec.resource, state=agent.state,
                               context_blocks=len(agent.context), context_indices=spec.context_indices,
                               budget={name: getattr(spec, name) for name in
-                                      ("cpu_seconds", "cpu_percent", "memory_mib", "timeout")})
+                                      ("cpu_seconds", "cpu_percent", "memory_mib", "timeout", "retries")})
         self.track_context()
 
     def track_context(self):
@@ -326,11 +326,15 @@ class Runtime:
             agent.pid = process.pid
             self.journal.emit("worker_start", id=spec.id, pid=agent.pid, attempt=agent.attempts)
             cgroup = self.cgroups.attach(process.pid, spec)
-            send_boot(receive, {
-                "id": spec.id, "op": spec.op, "args": spec.args, "attempt": agent.attempts,
-                "cpu_seconds": spec.cpu_seconds, "memory_mib": spec.memory_mib, "timeout": spec.timeout,
+            receive.settimeout(0.5)
+            send_packet(receive, {
+                "id": spec.id, "op": spec.op, "attempt": agent.attempts,
+                "cpu_seconds": spec.cpu_seconds, "cpu_percent": spec.cpu_percent,
+                "memory_mib": spec.memory_mib, "timeout": spec.timeout, "retries": spec.retries,
+            }, {
+                "args": spec.args,
                 "dependencies": {dep: self.agents[dep].result for dep in spec.deps},
-            }, agent.context)
+            }, blocks=agent.context)
             receive.setblocking(False)
             reply = await asyncio.wait_for(self.read_worker(agent, receive, cgroup), spec.timeout)
             code = await asyncio.wait_for(process.wait(), 1)
@@ -366,19 +370,31 @@ class Runtime:
 
     async def read_worker(self, agent, channel, cgroup):
         loop = asyncio.get_running_loop()
+        fd = channel.fileno()
         while True:
-            data = await loop.sock_recv(channel, MAX_PACKET + 1)
-            if not data:
-                raise WorkerFailure("worker closed IPC")
-            if len(data) > MAX_PACKET:
-                raise WorkerFailure("worker reply exceeds 64 KiB")
-            message = json.loads(data)
+            try:
+                message, payload, _ = receive_packet(channel)
+            except BlockingIOError:
+                ready = loop.create_future()
+
+                def notify_ready():
+                    if not ready.done():
+                        ready.set_result(None)
+
+                loop.add_reader(fd, notify_ready)
+                try:
+                    await ready
+                finally:
+                    loop.remove_reader(fd)
+                continue
+            except EOFError as error:
+                raise WorkerFailure("worker closed IPC") from error
             if message.get("type") == "limits":
                 self.journal.emit("worker_limits", id=agent.task.id, pid=agent.pid,
                                   attempt=agent.attempts, limits=message["limits"],
                                   cgroup=self.cgroups.snapshot(cgroup))
             elif message.get("type") == "result":
-                return message
+                return {**(payload or {}), **message}
             else:
                 raise WorkerFailure("unexpected worker message")
 
