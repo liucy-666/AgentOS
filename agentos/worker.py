@@ -1,5 +1,8 @@
 """Single activation worker entered by the runtime."""
 
+import ctypes
+import os
+import signal
 import socket
 import sys
 
@@ -9,6 +12,14 @@ from .workload import OPERATIONS
 
 
 def main():
+    if len(sys.argv) == 3:
+        expected_parent = int(sys.argv[2])
+        # PR_SET_PDEATHSIG also covers an abrupt daemon death. Check the parent
+        # again after registering the signal to close the fork/setup race.
+        if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "could not set worker parent-death signal")
+        if os.getppid() != expected_parent:
+            return 1
     with socket.socket(fileno=int(sys.argv[1])) as channel:
         try:
             # Bootstrap metadata is small. The declared limit applies before
@@ -19,6 +30,7 @@ def main():
                 ),
             )
             request = {**(payload or {}), **fields}
+            request["emit"] = lambda kind, values: send_packet(channel, {"type": kind}, values)
             result = OPERATIONS[request["op"]](request, chunks)
             send_packet(channel, {"type": "result", "ok": True}, result)
         except Exception as error:
@@ -27,4 +39,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

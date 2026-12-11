@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 ccfa-workfiles/
 /.references/
+*.egg-info/
+/build/
+/dist/

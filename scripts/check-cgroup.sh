@@ -9,6 +9,9 @@ fi
 root=$(mktemp -d "$parent/agentos-check.XXXXXX")
 trap 'rmdir "$root"' EXIT
 echo '+cpu +memory' > "$root/cgroup.subtree_control"
+if grep -qw pids "$root/cgroup.controllers"; then
+  echo '+pids' > "$root/cgroup.subtree_control"
+fi
 export AGENTOS_TEST_CGROUP="$root"
 python3 -B -m agentos doctor
 python3 -B -m unittest discover -s tests -v

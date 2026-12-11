@@ -9,6 +9,8 @@ import time
 from examples.labels import normalize_label
 
 from .model import MODEL_OPERATIONS
+from .repository import repository_feedback, repository_plan, repository_propose, repository_verify
+from .sandbox import sandbox
 
 
 def control(result=None, spawn=None):
@@ -112,6 +114,7 @@ def integrate(request, chunks):
 
 OPERATIONS = {operation.__name__: operation for operation in (
     read_context, sleep, crash_once, crash, cpu_bound, memory_probe, spawn,
-    plan, analyze, propose, verify, integrate,
+    plan, analyze, propose, verify, integrate, sandbox,
+    repository_plan, repository_feedback, repository_propose, repository_verify,
 )}
 OPERATIONS.update(MODEL_OPERATIONS)

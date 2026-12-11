@@ -116,6 +116,25 @@ class CliAcceptance(unittest.TestCase):
         self.assertEqual(set(dependencies), set(branch_ids))
         self.assertTrue(all(item["text"] == large_reply.strip() for item in dependencies.values()))
 
+    def test_rate_limited_model_retries_without_cancelling_independent_tool(self):
+        calls = []
+
+        def reply(_body, payload):
+            calls.append(payload["goal"])
+            if len(calls) == 1:
+                return 429, {"error": {"message": "fixture rate limit"}}
+            return 200, "recovered"
+
+        self.serve(reply)
+        summary = self.workflow([
+            {"id": "model", "op": "model", "args": {"goal": "retry me"}, "retries": 1},
+            {"id": "tool", "op": "sleep"},
+        ])
+        self.assertEqual(calls, ["retry me", "retry me"])
+        self.assertEqual(summary["counts"], {"SUCCEEDED": 2})
+        self.assertEqual(summary["states"]["model"]["attempts"], 2)
+        self.assertEqual(summary["states"]["tool"]["attempts"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -135,6 +135,17 @@ class RuntimeAcceptance(unittest.TestCase):
         self.assertEqual([event["id"] for event in events if event["event"] == "worker_limits"],
                          ["parent", "child"])
 
+    def test_context_windows_share_storage_and_nest(self):
+        value = "0123456789" * 100
+        child = {"id": "nested", "op": "read_context", "context_windows": {"0": [1, 3]}}
+        tasks = [{"id": "parent", "op": "spawn", "context_windows": {"0": [2, 7]},
+                  "args": {"children": [child]}}]
+        for compressed in (False, True):
+            summary, _ = run(tasks, [value], compress=compressed)
+            self.assertEqual(summary["counts"], {"SUCCEEDED": 2})
+            self.assertEqual(summary["states"]["nested"]["result"]["sha256"], [hashlib.sha256(b"34").hexdigest()])
+            self.assertEqual(summary["peak_context"]["unique_blocks"], 1)
+
     @unittest.skipUnless(os.getenv("AGENTOS_TEST_CGROUP"), "requires an already delegated cgroup v2 subtree")
     def test_real_cgroup_limits_and_cleanup(self):
         root = Path(os.environ["AGENTOS_TEST_CGROUP"])

@@ -1,0 +1,18 @@
+{
+  "tasks": [
+    {
+      "id": "repair",
+      "op": "repository_plan",
+      "cpu_seconds": 20,
+      "memory_mib": 256,
+      "timeout": 75,
+      "args": {
+        "workspace": "ccfa-workfiles/checks/more-itertools-case",
+        "path": "more_itertools/recipes.py",
+        "symbol": "take",
+        "issue": "A recent change to take(n, iterable) can return one more element than requested. Identify the minimal correction using the regression output and preserve zero-length and negative-argument behavior.",
+        "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+      }
+    }
+  ]
+}

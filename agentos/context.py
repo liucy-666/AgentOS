@@ -2,12 +2,13 @@
 
 import array
 import fcntl
+from hashlib import sha256
 import json
 import mmap
 import os
 import socket
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 MAX_PACKET = 64 * 1024
@@ -35,6 +36,9 @@ class Block:
     logical_bytes: int
     stored_bytes: int
     compressed: bool
+    digest: str
+    offset: int = 0
+    source_bytes: int | None = None
 
 
 class ContextStore:
@@ -55,7 +59,7 @@ class ContextStore:
         compressed = len(packed) < len(data)
         payload = packed if compressed else data
         fd = sealed_memfd("agentos-context", payload)
-        block = Block(fd, len(data), len(payload), compressed)
+        block = Block(fd, len(data), len(payload), compressed, sha256(data).hexdigest())
         self.blocks.append(block)
         return block
 
@@ -79,6 +83,18 @@ class ContextStore:
         self.blocks[:] = [block for block in self.blocks if block.fd in referenced]
 
     @staticmethod
+    def window(block, start, end):
+        if not 0 <= start <= end <= block.logical_bytes:
+            raise ValueError("context window is outside the source block")
+        if start == 0 and end == block.logical_bytes:
+            return block
+        offset = start + block.offset
+        identity = f"{block.digest}:{offset}:{end - start}"
+        return replace(block, logical_bytes=end - start, offset=offset,
+                       source_bytes=block.logical_bytes if block.source_bytes is None else block.source_bytes,
+                       digest=sha256(identity.encode()).hexdigest())
+
+    @staticmethod
     def stats(contexts):
         references = [block for context in contexts for block in context]
         unique = {block.fd: block for block in references}
@@ -86,7 +102,8 @@ class ContextStore:
             "block_references": len(references),
             "unique_blocks": len(unique),
             "logical_bytes_with_independent_copies": sum(b.logical_bytes for b in references),
-            "unique_logical_bytes": sum(b.logical_bytes for b in unique.values()),
+            "unique_logical_bytes": sum(b.logical_bytes if b.source_bytes is None else b.source_bytes
+                                        for b in unique.values()),
             "stored_payload_bytes": sum(b.stored_bytes for b in unique.values()),
         }
 
@@ -100,7 +117,8 @@ def send_packet(channel, fields, payload=None, *, blocks=()):
     frame = {"fields": fields}
     descriptors = array.array("i", (block.fd for block in blocks))
     if blocks:
-        frame["blocks"] = [[block.stored_bytes, block.compressed] for block in blocks]
+        frame["blocks"] = [[block.stored_bytes, block.compressed, block.offset, block.logical_bytes]
+                           for block in blocks]
     payload_data = None if payload is None else json_bytes(payload)
     payload_fd = None
     try:
@@ -123,15 +141,21 @@ def send_packet(channel, fields, payload=None, *, blocks=()):
             os.close(payload_fd)
 
 
-def read_sealed(fd, size, *, compressed=False):
+def read_sealed(fd, size, *, compressed=False, offset=0, length=None):
     if type(size) is not int or size < 0 or os.fstat(fd).st_size != size:
         raise ValueError("IPC descriptor size does not match its metadata")
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & SEALS != SEALS:
         raise ValueError("IPC descriptor is not sealed")
     if not size:
+        if offset or length:
+            raise ValueError("IPC context view exceeds its source block")
         return b""
     with mmap.mmap(fd, size, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ) as view:
-        return zlib.decompress(view) if compressed else view[:]
+        source = zlib.decompress(view) if compressed else view
+        end = len(source) if length is None else offset + length
+        if end > len(source):
+            raise ValueError("IPC context view exceeds its source block")
+        return source[offset:end]
 
 
 def receive_packet(channel, *, allow_context=False, on_metadata=None):
@@ -170,10 +194,12 @@ def receive_packet(channel, *, allow_context=False, on_metadata=None):
             raise ValueError("IPC payload must be an object")
         chunks = []
         for fd, metadata in zip(fds, blocks):
-            if not isinstance(metadata, list) or len(metadata) != 2 or type(metadata[1]) is not bool:
+            if not isinstance(metadata, list) or len(metadata) != 4 or type(metadata[1]) is not bool:
                 raise ValueError("invalid IPC context block metadata")
-            size, compressed = metadata
-            chunks.append(read_sealed(fd, size, compressed=compressed))
+            size, compressed, offset, length = metadata
+            if type(offset) is not int or type(length) is not int or min(offset, length) < 0:
+                raise ValueError("invalid IPC context view bounds")
+            chunks.append(read_sealed(fd, size, compressed=compressed, offset=offset, length=length))
         return fields, payload, chunks
     finally:
         for fd in fds:

@@ -6,11 +6,12 @@ import resource
 import uuid
 
 
-def pressure():
+def pressure(cgroup=None):
     readings = {}
     for kind in ("cpu", "memory", "io"):
         try:
-            line = (Path("/proc/pressure") / kind).read_text().splitlines()[0]
+            path = cgroup / f"{kind}.pressure" if cgroup else Path("/proc/pressure") / kind
+            line = path.read_text().splitlines()[0]
             readings[kind] = float(line.split()[1].split("=")[1])
         except (OSError, IndexError, ValueError):
             pass
@@ -49,6 +50,11 @@ class Cgroups:
         try:
             (path / "cpu.max").write_text(f"{spec.cpu_percent * 1000} 100000\n")
             (path / "memory.max").write_text(f"{spec.memory_mib * 1024 * 1024}\n")
+            (path / "memory.high").write_text(f"{spec.memory_mib * 1024 * 1024 * 9 // 10}\n")
+            if (path / "pids.max").exists():
+                (path / "pids.max").write_text(f"{spec.pids_max}\n")
+            if spec.io_max:
+                (path / "io.max").write_text(spec.io_max + "\n")
             (path / "cgroup.procs").write_text(f"{pid}\n")
         except OSError:
             path.rmdir()
@@ -61,8 +67,21 @@ class Cgroups:
             return {}
         return {
             name: (path / name).read_text().strip()
-            for name in ("cpu.max", "memory.max", "cpu.stat", "memory.events", "cgroup.procs")
+            for name in ("cpu.max", "memory.max", "memory.high", "pids.max", "io.max", "cpu.stat",
+                         "memory.events", "cgroup.procs", "cgroup.freeze") if (path / name).exists()
         }
+
+    @staticmethod
+    def freeze(path, frozen):
+        if path is None or not (path / "cgroup.freeze").exists():
+            return False
+        (path / "cgroup.freeze").write_text("1" if frozen else "0")
+        return True
+
+    @staticmethod
+    def kill(path):
+        if path is not None and (path / "cgroup.kill").exists():
+            (path / "cgroup.kill").write_text("1")
 
     @staticmethod
     def release(path):

@@ -2,6 +2,33 @@
 
 AgentOS 是一个 Linux 用户态多 Agent 运行时。每个任务实例有自己的 Agent 控制块，记录父 Agent、依赖、运行状态、重试次数、资源预算、上下文引用和 Worker PID。调度器通过独立进程执行任务，接收结果后更新依赖图并唤醒后续任务。
 
+## 常驻服务和在线控制
+
+在 Linux 的项目根目录运行 `python3 -m agentos.daemon`，再用另一个终端提交任务。安装项目后也可直接运行 `agentosd` 和 `agentctl`。
+
+```bash
+python3 -m agentos.daemon
+```
+
+```bash
+python3 -m agentos.control submit examples/unicode_repair.json
+python3 -m agentos.control watch WORKFLOW_ID
+python3 -m agentos.control pstree WORKFLOW_ID
+python3 -m agentos.control inspect WORKFLOW_ID audit
+```
+
+在线命令包括 `pause`、`resume`、`kill` 和 `reprioritize`。通过 `submit --workers`、`--model-slots`、`--token-budget` 和 `--wall-seconds` 设置工作流预算。守护进程默认把事件和检查点写到用户私有的 SQLite 数据库，重启时复用已完成节点的结果。 [设计说明](docs/architecture.md)
+
+## 真实仓库修复演示
+
+在具备 cgroup v2、systemd、bubblewrap、Git 和可用模型配置的 Linux 环境中，从项目根目录启动演示。脚本检出 `more-itertools v10.5.0`，在单独的副本中注入一个 `take()` 越界回归，启动临时守护进程并提交修复任务。
+
+```bash
+bash scripts/demo-repository.sh
+```
+
+源码定位、失败测试和候选补丁验证由独立 Worker 执行。测试通过后，脚本输出任务树和证据目录，保存补丁与在线事件。 [演示配置](examples/repository_repair.json) · [验证报告](docs/verification.md)
+
 ## 从一个目标启动多 Agent
 
 配置过默认模型后，可以在 Linux 下直接输入目标。AgentOS 从 `${XDG_CONFIG_HOME:-$HOME/.config}/agentos/model.json` 读取 `base_url`、`model` 和 `api_key`，文件权限设为 `600`。也可以用 `AGENTOS_MODEL_BASE_URL`、`AGENTOS_MODEL` 和 `AGENTOS_MODEL_API_KEY` 临时覆盖对应设置。默认凭据只用于配置中的 API 地址。
@@ -20,7 +47,7 @@ python3 -m agentos pstree goal.jsonl
 
 `delegate` 派生的分支及汇总任务继承父任务的 CPU、内存、超时和重试设置，每个任务独立执行限额。规划和分支报告优先请求 JSON 模式。若模型端点明确拒绝 `response_format`，运行时去掉该参数重新请求一次，再校验 JSON 输出。
 
-## 明早验收
+## openEuler 容器验收
 
 在 Windows 上启动 Docker Desktop，然后打开 PowerShell。
 
@@ -50,7 +77,11 @@ powershell.exe -NoProfile -File .\accept.ps1
 wsl.exe -d Ubuntu-22.04 --exec bash scripts/check-cgroup.sh
 ```
 
-在已有可写委派目录的 Linux 主机上，运行 `bash scripts/check-cgroup.sh /path/to/delegated`。实际业务运行时可传 `--cgroup-root /path/to/delegated`，要求该目录已启用 `cpu` 和 `memory` 控制器。原生 openEuler 内核与容器用户态的验收环境应分别记录。
+在已有可写委派目录的 Linux 主机上，运行 `bash scripts/check-cgroup.sh /path/to/delegated`。对以 systemd 启动的 Linux 主机，也可用以下命令创建临时委派 scope，覆盖沙箱和进程数量控制。工具沙箱要求启用 `cpu`、`memory` 和 `pids`。
+
+```bash
+bash scripts/with-cgroup.sh python3 -B -m unittest discover -s tests -v
+```
 
 ## 运行和查询
 
@@ -65,11 +96,11 @@ python3 -m agentos context repair.jsonl
 python3 -m benchmarks.context_storage
 ```
 
-工作流 JSON 包含 `tasks`，以及可选的公共 `context` 文本块。任务至少填写 `id` 和 `op`。可用字段包括 `deps`、`args`、`retries`、`timeout`、`memory_mib`、`cpu_seconds`、`cpu_percent`、`resource`、`priority`、`append` 和 `replace`。任务失败时进程退出码为 1，工作流或运行配置错误时为 2。
+工作流 JSON 包含 `tasks`，以及可选的公共 `context` 文本块。任务至少填写 `id` 和 `op`。可用字段包括 `deps`、`args`、`retries`、`timeout`、`memory_mib`、`cpu_seconds`、`cpu_percent`、`pids_max`、`io_max`、`resource`、`priority`、`context_indices`、`context_windows`、`append` 和 `replace`。任务失败时进程退出码为 1，工作流或运行配置错误时为 2。
 
 ## 实现
 
-- **状态机与调度**。等待、就绪、运行、成功、失败和跳过均可从日志回放。Worker 返回的派生任务先通过依赖和环检查，再提交到运行时。FIFO 和感知策略共用 Worker 数、内存预算和模型并发约束。感知策略还参考 Linux 内存 PSI、任务优先级、直接下游数量、共享块及等待时间。
-- **进程隔离与容错**。任务每次尝试都有独立 Worker 和进程组。调度器在超时后终止并回收 Worker，在预算内用原有任务输入和上下文重试。终态失败只传播到依赖分支。事件日志用于查询和复验，运行时重启后的持久化恢复尚未实现。
+- **状态机与调度**。Worker 返回的派生任务先通过依赖和环检查。FIFO 和感知策略共用 Worker 数、内存预算和模型并发约束。感知策略参考 Linux PSI、传递依赖深度、优先级、前缀亲和及等待时间。
+- **进程隔离与容错**。每次尝试使用独立 Worker 和进程组。工具 Worker 可使用 bubblewrap 和独立 cgroup，输入为只读快照，修改留在隔离工作区。守护进程提交 SQLite 检查点和生命周期事件。终态失败只传播到依赖分支。
 - **上下文和通信**。Unix 域 `SOCK_SEQPACKET` 承载最大 64 KiB 的控制包。请求参数、依赖结果和 Worker 回复超过 16 KiB 时，改用 `SCM_RIGHTS` 传递封存的 `memfd`，单个 JSON 载荷上限为 16 MiB。接收方校验文件大小和封存标志后解码。子任务继承共享块，追加或替换时只分配自己的块。上下文按活动引用回收，可用 `--no-compression` 关闭压缩。
-- **范围**。默认软件维护示例使用可信内置 Worker 和 Mock 推理，`goal` 入口通过配置的模型服务执行分支。GPU KV Cache 和针对不可信程序的沙箱属于正式参赛版。
+- **模型前缀与指标**。模型请求先序列化共享上下文，再拼入任务目标和依赖结果。`AGENTOS_MODEL_BACKENDS` 接受逗号分隔的独立 API 地址，守护进程在空闲后端中优先选择历史匹配前缀最长的一个。事件记录端点返回的 token 数和缓存命中，流式输出还能记录 TTFT。
