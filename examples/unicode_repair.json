@@ -1,0 +1,8 @@
+{
+  "context": [
+    "Repository: package labels. Issue: duplicate user-facing labels for equivalent Unicode text. Public label keys ignore surrounding whitespace and case. The caller receives a string. Regression examples include Straße and ligatures. The shared repository note is kept immutable while developers append their candidate notes."
+  ],
+  "tasks": [
+    {"id": "planner", "op": "plan"}
+  ]
+}

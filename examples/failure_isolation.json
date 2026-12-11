@@ -1,0 +1,13 @@
+{
+  "context": ["A shared context block remains available after a worker exits."],
+  "tasks": [
+    {"id": "recoverable", "op": "crash_once", "retries": 1},
+    {"id": "dependent-on-retry", "op": "read_context", "deps": ["recoverable"]},
+    {"id": "permanent-failure", "op": "crash"},
+    {"id": "dependent-on-failure", "op": "read_context", "deps": ["permanent-failure"]},
+    {"id": "independent", "op": "sleep", "args": {"seconds": 0.15}},
+    {"id": "deadline", "op": "sleep", "timeout": 0.2, "args": {"seconds": 5}},
+    {"id": "memory-probe", "op": "memory_probe", "memory_mib": 64, "args": {"mib": 96}},
+    {"id": "cpu-probe", "op": "cpu_bound", "cpu_seconds": 1, "timeout": 8}
+  ]
+}
