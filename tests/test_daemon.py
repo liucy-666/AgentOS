@@ -95,6 +95,19 @@ class DaemonAcceptance(unittest.TestCase):
                          ["hold", "urgent", "ordinary"])
         self.assertEqual(self.inspect(key, "hold")["state"], "CANCELLED")
 
+    def test_adaptive_policy_default_and_single_slot_exchange(self):
+        client = Client(self.socket)
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_bytes())
+        self.assertEqual(client.validate(workflow, policy="adaptive")["options"]["peer_wait"], "on-demand")
+        key = client.submit(workflow, policy="adaptive")
+        result = client.wait(key, timeout=8)
+        self.assertEqual(result["result"]["counts"], {"SUCCEEDED": 2})
+        events = self.events(key)
+        self.assertTrue(any(r["event"] == "admission" for r in events))
+        self.assertTrue(any(r.get("inline") for r in events))
+        self.assertEqual(client.status()["busy_workers"], 0)
+        self.assertIn("limit", client.request("top")["status"]["adaptive"])
+
     def test_interrupted_daemon_restores_dynamic_dag_without_replaying_parent(self):
         key = self.submit([{"id": "parent", "op": "spawn", "args": {"children": [
             {"id": "leaf", "op": "sleep", "args": {"seconds": 1.2}},
@@ -166,6 +179,30 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertEqual(states["a"]["result"]["lengths"], [3])
         result = command("run", "-", workflow={"tasks": [{"id": "a", "op": "crash"}]}, code=1)
         self.assertEqual(json.loads(result)["status"], "FAILED")
+
+    def test_adaptive_restart_while_waiting_for_sender_dependency(self):
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_bytes())
+        workflow["tasks"][0]["priority"] = 10
+        workflow["tasks"][1]["deps"] = ["prepare"]
+        workflow["tasks"].append({"id": "prepare", "op": "sleep", "args": {"seconds": .7}, "retries": 1})
+        for task in workflow["tasks"][:2]:
+            task["timeout"] = 12
+            for step in task["args"]["steps"]:
+                if step["action"] == "recv":
+                    step["timeout"] = 8
+        key = Client(self.socket).submit(workflow, policy="adaptive", workers=1)
+        self.wait(lambda: self.inspect(key, "prepare")["pid"])
+        self.assertEqual(self.inspect(key, "coder")["state"], "WAITING_MESSAGE")
+        self.process.kill()
+        self.process.wait(timeout=5)
+        self.start()
+        events = self.events(key)
+        self.assertEqual(self.request("result", workflow_id=key)["status"], "SUCCEEDED")
+        self.assertEqual([e["sender"] for e in events if e["event"] == "peer_send"],
+                         ["coder", "reviewer", "coder"])
+        self.assertEqual(sum(e["event"] == "peer_recv" for e in events), 3)
+        self.assertEqual(sum(bool(e.get("inline")) for e in events), 1)
+        self.assertEqual(self.inspect(key, "coder")["attempts"], 1)
 
     def test_restart_preserves_cursor_and_unread_messages(self):
         workflow = json.loads((PROJECT / "examples/peer_review.json").read_text())

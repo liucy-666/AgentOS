@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentOS · Telecom 资源对照实验</title>
+<style>
+:root{--ink:#142a37;--soft:#506573;--line:#dae2e6;--teal:#08766b;--blue:#486fa9;--bad:#aa421d}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#f4f6f7;font:15px/1.55 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1170px;margin:0 auto;padding:36px 26px 54px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+small,.label{color:var(--soft);font-size:13px}
+.brand{font:bold 13px ui-monospace,monospace;color:var(--teal);letter-spacing:1px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,4vw,36px);letter-spacing:-1px;line-height:1.4;padding:6px 0}
+h2{font-size:19px;line-height:1.4}
+section{margin-top:20px;background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.pad{padding:22px 24px}
+.head,.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.controls{margin-top:20px;justify-content:flex-start;gap:10px 24px}
+label{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+select{font:inherit;background:#fff;color:var(--ink);padding:7px 10px;border:1px solid #b6c4cb;border-radius:7px}
+select:focus-visible,summary:focus-visible{outline:3px solid var(--teal)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);margin:19px 0 0;background:#123748;color:white;border-radius:14px}
+.grid>div{padding:19px 24px}.grid small{color:#c2d7de;display:block}
+.grid b{font-size:27px;letter-spacing:-.4px}.grid b span{font-size:15px;font-weight:400;color:#d1e1e5}
+.grid .highlight{color:#83edce}
+.scroll{overflow:auto;padding:0 24px}
+table{border-collapse:collapse;text-align:right;width:100%;font-size:14px;white-space:nowrap}
+th,td{padding:11px;border-bottom:1px solid #e6eaed}
+th{color:var(--soft);font-weight:500;background:#f4f7f8;font-size:13px}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:white;z-index:1;font-weight:600}
+th:first-child{background:#f4f7f8}
+.ours td,.ours td:first-child{background:#ebf8f5;color:var(--teal);font-weight:650}
+.bad{color:var(--bad)}
+.bar{display:inline-block;width:clamp(60px,9vw,115px);height:8px;background:#e4eaef;border-radius:3px;overflow:hidden;vertical-align:middle;margin-right:8px}
+.bar i{display:block;height:100%;background:var(--blue)}.ours .bar i{background:var(--teal)}
+.foot{color:var(--soft);font-size:13px;padding:15px 24px 18px}
+.heat{padding:8px 12px;border-radius:6px;display:block;text-align:center;font-weight:600}
+.pair td,.pair th{text-align:center}
+#pairs td:last-child{white-space:normal;min-width:235px}
+details{color:var(--soft);font-size:14px}
+summary{cursor:pointer;font-weight:650;color:var(--ink)}
+details p{margin-top:10px}
+.chart{margin:0 auto 10px;min-width:530px}
+.chart svg{display:block;width:100%;height:auto}
+.legend{display:flex;align-items:center;gap:16px;font-size:14px;flex-wrap:wrap}
+.legend span:before{content:"";display:inline-block;width:19px;height:3px;vertical-align:middle;margin-right:6px;background:var(--teal)}
+.legend span+span:before{background:var(--blue)}
+footer{margin-top:19px;font-size:13px;color:var(--soft)}
+a{color:var(--teal)}
+@media(max-width:740px){main{padding:20px 12px}.grid{grid-template-columns:1fr 1fr}.grid>div{padding:13px 16px}.pad{padding:16px}.scroll{padding:0 10px}.foot{padding:12px 16px}.grid b{font-size:24px}.controls{gap:8px 16px}th,td{padding:9px 8px}.head{align-items:flex-start}}
+</style>
+<main>
+  <header><div><div class="brand">AGENTOS　/　TELECOM</div>
+    <h1 id="heading">资源收紧后，谁能按时交付？</h1>
+    <p id="scope" class="label"></p></div><small>固定参考动作 · 离线工具实测</small>
+  </header>
+  <div class="controls">
+    <label>执行名额<select id="slots"></select></label>
+    <label>内存上限<select id="memory"></select></label>
+    <label>交付时限<select id="deadline"><option value="1">1 秒</option><option value="2">2 秒</option><option selected value="3">3 秒</option><option value="5">5 秒</option></select></label>
+  </div>
+  <div class="grid" aria-live="polite" id="headline"></div>
+  <section hidden id="adaptive"><div class="pad">
+    <h2 id="delta"></h2>
+    <p class="label" id="admissions"></p>
+  </div></section>
+  <section>
+    <div class="pad head"><h2>同一资源上限下的表现</h2><small>吞吐按有效交付计算，单位为题 / 秒</small></div>
+    <div class="scroll"><table><thead><tr><th>执行方式</th><th>最终交付</th><th id="timeLabel"></th><th>吞吐</th><th>中位数</th><th>P95</th><th>最长</th><th>峰值内存</th><th>进程状态</th></tr></thead><tbody id="comparison"></tbody></table></div>
+    <p id="note" class="foot"></p>
+  </section>
+  <section>
+    <div class="pad head"><h2>固定执行名额，逐档降低内存</h2>
+      <label>指标<select id="measure"><option value="within">按时交付率</option><option value="correct">最终交付率</option><option value="p95_ms">P95 延迟</option><option value="throughput">吞吐</option><option value="peak_mib">内存峰值</option><option value="mean_cores">平均 CPU 核数</option></select></label>
+    </div>
+    <div class="scroll"><table class="pair"><thead id="heathead"></thead><tbody id="heatbody"></tbody></table></div>
+    <p class="foot">深色代表该指标数值较大。平均 CPU 核数按整组 CPU 秒除以墙钟秒计算，包含启动。OOM 表示内核因内存不足终止了本组进程。中止组的吞吐留空，未交付任务计入总分母。</p>
+  </section>
+  <section>
+    <div class="pad head"><h2>给定时间内，多少题能正确交付？</h2><label>对照组<select id="baseline"></select></label></div>
+    <div class="scroll"><div class="legend"><span id="primary"></span><span id="legend"></span></div>
+      <div class="chart"><svg id="curve" viewBox="0 0 850 242" role="img" aria-label="两组任务随交付时限变化的累计交付率"></svg></div>
+    </div>
+    <p class="foot" id="curvenote"></p>
+    <div class="scroll" style="max-height:300px"><table><thead><tr><th>入场序号</th><th>任务 ID</th><th id="first"></th><th id="other"></th><th style="text-align:left">Telecom 场景</th></tr></thead><tbody id="pairs"></tbody></table></div>
+    <p class="foot" id="pairnote"></p>
+  </section>
+  <section class="pad">
+    <details><summary>实验口径与可比范围</summary>
+      <p>英文 Telecom 固定题集。双方调用真实工具，传递更新后的设备和运营商数据库。按官方参考顺序执行动作，额外查询设备状态及账户。核对逐步返回值摘要、终态、调用次数和环境断言。未重新推理，不计官方答题得分。</p>
+      <p>所有配置整组限制 2 核、禁用交换、最多 256 个进程或线程。每个工具回合使用相同 bubblewrap 沙箱。AgentOS 使用按需让出，其他框架按自身机制异步等待。AIOS 每个名额对应一个共享队列的工具消费者，只测工具调度组件。</p>
+      <p>进入并发窗口后开始计时，包括内部排队，排除框架初始化。每题运行超时 30 秒。选择时限只改变按时交付统计。成功延迟按最近秩计算。内存包含启动阶段与 cgroup 计入的文件缓存，单次峰值受缓存状态影响。</p>
+    </details>
+  </section>
+  <footer id="platform"></footer>
+</main>
+<script>
+const data={"metrics":[{"engine":"agentos-adaptive","slots":2,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":2,"within_2s":27,"within_3s":45,"within_5s":50,"p50_ms":1934.4357699999364,"p95_ms":3350.4607989999613,"p99_ms":3850.791127999969,"throughput":1.8826153821904343,"elapsed_s":26.558797124999955,"init_s":1.9208000026083027e-05,"wall_s":26.722172623000006,"cpu_s":27.117406,"mean_cores":1.0147904656771738,"peak_mib":75.328125,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":75,"median_switch_ms_per_case":9.347499999999961,"total_switch_ms":1783.9509999999984,"launches":125,"inline_receives":50,"aged_grants":45,"handoffs":75,"single_grants":125,"peak_active":1},{"engine":"agentos-adaptive","slots":2,"mib":512,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":26,"within_2s":50,"within_3s":50,"within_5s":50,"p50_ms":981.3903389999723,"p95_ms":1524.1560489999983,"p99_ms":1925.351352000007,"throughput":3.6686847783435117,"elapsed_s":13.628862390999984,"init_s":1.3503999980457593e-05,"wall_s":13.767187031000049,"cpu_s":27.040601,"mean_cores":1.9641340630523685,"peak_mib":123.94921875,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":74,"median_switch_ms_per_case":9.38749999999997,"total_switch_ms":1789.227000000001,"launches":125,"inline_receives":49,"aged_grants":0,"handoffs":74,"single_grants":0,"peak_active":2},{"engine":"agentos-adaptive","slots":1,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":2,"within_2s":27,"within_3s":45,"within_5s":50,"p50_ms":1911.0894250000001,"p95_ms":3316.4827640000567,"p99_ms":3865.1019590000715,"throughput":1.907075687624404,"elapsed_s":26.21815186699996,"init_s":1.8296999996891827e-05,"wall_s":26.350870020000002,"cpu_s":26.68401,"mean_cores":1.0126424660645796,"peak_mib":75.453125,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":75,"median_switch_ms_per_case":9.275499999999983,"total_switch_ms":1728.393,"launches":125,"inline_receives":50,"aged_grants":45,"handoffs":75,"single_grants":125,"peak_active":1},{"engine":"agentos","slots":2,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":47,"within_2s":47,"within_3s":47,"within_5s":47,"p50_ms":378.1762060000009,"p95_ms":21882.060917,"p99_ms":22725.990732,"throughput":2.2000703836220796,"elapsed_s":22.726545647000002,"init_s":3.5963000000194256e-05,"wall_s":22.890021650999998,"cpu_s":25.632213,"mean_cores":1.1197985476296046,"peak_mib":91.015625,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":0,"median_switch_ms_per_case":0.0,"total_switch_ms":0.0,"launches":100},{"engine":"agentos","slots":2,"mib":512,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":46,"within_2s":47,"within_3s":47,"within_5s":47,"p50_ms":403.87350700001434,"p95_ms":16774.341746999995,"p99_ms":21016.568178,"throughput":2.379026499185767,"elapsed_s":21.017000028,"init_s":3.082700000334171e-05,"wall_s":21.164025259,"cpu_s":26.806483,"mean_cores":1.2666060766772402,"peak_mib":126.53515625,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":18,"median_switch_ms_per_case":0.0,"total_switch_ms":1099.374999999999,"launches":118},{"engine":"agentos","slots":1,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":43,"within_2s":47,"within_3s":47,"within_5s":47,"p50_ms":470.54092199999786,"p95_ms":27906.980867000017,"p99_ms":28923.15109599997,"throughput":1.728689947029169,"elapsed_s":28.923636703,"init_s":2.9067000014038058e-05,"wall_s":29.05779016500003,"cpu_s":29.423468,"mean_cores":1.012584502569656,"peak_mib":75.59765625,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":75,"median_switch_ms_per_case":51.539,"total_switch_ms":3821.296,"launches":175},{"engine":"agentos-adaptive-restart","slots":2,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":4,"within_2s":15,"within_3s":47,"within_5s":50,"p50_ms":2301.9691189999776,"p95_ms":3409.215287000052,"p99_ms":4074.013104999949,"throughput":1.7472156820972926,"elapsed_s":28.616959263999888,"init_s":1.3876999901185627e-05,"wall_s":28.719968954000024,"cpu_s":29.488533,"mean_cores":1.0267606154878148,"peak_mib":76.109375,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":75,"median_switch_ms_per_case":50.96950000000027,"total_switch_ms":3779.076000000003,"launches":175,"inline_receives":0,"aged_grants":34,"handoffs":125,"single_grants":175,"peak_active":1},{"engine":"agentos-adaptive-restart","slots":2,"mib":512,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":12,"within_2s":49,"within_3s":50,"within_5s":50,"p50_ms":1078.1243559999893,"p95_ms":1696.8755300001703,"p99_ms":2130.8475270000145,"throughput":3.296860567748686,"elapsed_s":15.165943167000023,"init_s":2.052500008176139e-05,"wall_s":15.28210818599996,"cpu_s":29.719916,"mean_cores":1.9447523625848044,"peak_mib":125.6796875,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":74,"median_switch_ms_per_case":55.008500000000026,"total_switch_ms":3939.156,"launches":174,"inline_receives":0,"aged_grants":0,"handoffs":123,"single_grants":0,"peak_active":2},{"engine":"agentos-adaptive-restart","slots":1,"mib":96,"status":"ok","offered":50,"correct":50,"failed":0,"missing":0,"within_1s":4,"within_2s":15,"within_3s":46,"within_5s":50,"p50_ms":2303.708517999894,"p95_ms":3399.7317739999744,"p99_ms":4099.27021999988,"throughput":1.7389446601490994,"elapsed_s":28.753071415000022,"init_s":1.8790000012813834e-05,"wall_s":28.90549919099999,"cpu_s":29.303096,"mean_cores":1.0137550576924064,"peak_mib":75.90625,"oom_kills":0,"oom_groups":0,"memory_max_events":0,"full_stall_ms":0.0,"switches":75,"median_switch_ms_per_case":51.21600000000012,"total_switch_ms":3814.572,"launches":175,"inline_receives":0,"aged_grants":33,"handoffs":125,"single_grants":175,"peak_active":1}],"times":{"2x96":{"agentos-adaptive":{"31":437.787,"33":862.776,"28":1489.785,"36":1900.955,"2":1885.486,"46":1666.968,"3":2072.003,"1":2062.058,"49":3350.461,"9":2515.535,"27":1491.118,"15":1507.491,"32":1694.53,"42":1947.74,"38":2141.634,"48":3201.439,"35":1917.173,"14":1677.82,"12":1924.949,"23":1924.919,"37":2597.026,"10":2600.282,"7":1955.644,"47":2603.154,"16":1722.765,"13":1923.758,"30":2126.519,"26":1931.028,"44":2563.456,"24":1723.164,"8":1498.628,"34":1475.82,"19":1679.998,"4":1918.493,"18":2119.532,"21":3811.16,"39":2110.447,"22":1934.436,"17":3850.791,"45":2126.433,"43":2550.832,"40":2102.652,"11":2743.256,"25":1910.655,"41":2106.767,"0":2100.173,"20":3172.893,"5":2530.212,"29":1265.409,"6":1481.372},"agentos-adaptive-restart":{"31":450.779,"33":914.126,"28":2215.839,"36":2476.238,"2":2278.786,"46":1863.105,"49":2891.532,"3":2681.183,"1":2478.503,"9":2686.667,"27":808.828,"15":1624.785,"32":2265.326,"42":2259.882,"48":3409.215,"38":2143.566,"35":1721.362,"14":1707.189,"12":2529.39,"23":2525.125,"37":2935.908,"10":2298.023,"47":2316.806,"7":2321.883,"16":2112.693,"13":2320.474,"30":1464.092,"44":2910.953,"26":2489.565,"24":2481.368,"8":1849.653,"34":812.348,"19":1225.588,"4":2657.382,"18":2660.908,"21":4074.013,"17":3774.625,"39":2301.969,"22":1886.031,"45":1655.423,"43":2686.882,"40":2837.88,"25":2217.069,"11":2990.431,"20":2284.387,"41":2490.221,"0":2492.966,"5":2700.211,"29":1450.046,"6":1244.331},"agentos":{"31":423.99,"2":378.539,"46":369.121,"49":861.374,"3":366.314,"1":375.417,"9":533.962,"27":377.03,"15":380.599,"32":379.623,"48":702.834,"42":371.694,"38":371.888,"35":361.041,"14":539.865,"12":368.806,"23":372.109,"37":543.395,"10":524.314,"47":530.613,"7":374.653,"16":378.176,"13":525.07,"30":364.488,"44":521.037,"26":361.495,"24":377.923,"8":369.09,"34":368.656,"19":368.471,"21":846.24,"4":365.042,"18":363.026,"17":862.61,"39":383.816,"22":367.001,"45":521.694,"43":524.931,"11":520.73,"40":366.472,"25":380.729,"20":865.207,"41":361.103,"0":376.968,"5":513.34,"29":364.444,"6":359.732,"33":21882.061,"28":22295.625,"36":22725.991}},"2x512":{"agentos-adaptive":{"33":437.992,"31":475.616,"28":855.684,"36":920.114,"2":846.654,"46":871.004,"3":866.348,"1":930.552,"49":1512.197,"27":1010.492,"9":1516.949,"15":1021.466,"32":916.484,"42":845.648,"48":1302.471,"38":918.175,"35":1241.247,"14":1080.096,"12":857.41,"23":1126.638,"37":1058.364,"10":1141.822,"47":1273.087,"7":1091.801,"16":1088.647,"13":1097.115,"30":878.157,"26":868.007,"44":1298.848,"24":943.878,"8":981.39,"34":864.591,"19":848.53,"4":858.897,"18":967.878,"21":1524.156,"39":987.7,"22":981.352,"17":1925.351,"45":1520.176,"43":1150.768,"40":1081.158,"11":1291.811,"25":945.371,"41":851.302,"20":1683.084,"0":1166.973,"29":869.463,"5":1456.375,"6":857.644},"agentos-adaptive-restart":{"31":510.053,"33":516.994,"28":1004.195,"36":1052.561,"2":975.031,"46":1015.514,"3":980.895,"1":1019.476,"49":1620.279,"27":1075.191,"9":1679.964,"15":1083.337,"32":1076.943,"42":970.806,"48":1460.709,"38":1079.748,"35":1350.658,"14":1202.749,"12":963.496,"23":1208.449,"37":1168.443,"10":1183.968,"47":1407.475,"7":1171.735,"16":1214.58,"13":1196.129,"30":992.409,"26":982.949,"44":1454.467,"24":1137.534,"8":1043.779,"34":977.15,"19":987.903,"4":1002.613,"18":1078.124,"21":1656.087,"39":1067.689,"22":1058.708,"17":2130.848,"45":1696.876,"43":1310.199,"40":1225.605,"11":1436.103,"25":1073.42,"41":969.523,"20":1768.024,"0":1331.823,"29":968.003,"5":1505.852,"6":1039.345},"agentos":{"31":358.331,"2":363.235,"46":359.162,"49":826.078,"3":392.495,"1":361.036,"9":527.725,"27":368.202,"15":360.789,"32":367.48,"48":669.777,"42":378.663,"38":368.477,"35":360.701,"14":531.381,"12":358.594,"23":356.065,"37":529.051,"10":531.344,"47":535.143,"7":375.513,"16":384.48,"13":562.427,"30":388.983,"44":547.539,"26":379.885,"24":378.633,"8":373.083,"34":380.332,"19":377.638,"21":878.185,"4":375.679,"18":394.869,"17":829.985,"39":376.653,"22":403.874,"33":16774.342,"45":719.269,"43":735.847,"11":741.023,"40":543.01,"25":544.658,"41":509.699,"20":1178.801,"0":489.313,"29":480.182,"5":712.311,"6":421.012,"28":20612.984,"36":21016.568}},"1x96":{"agentos-adaptive":{"31":416.477,"33":827.244,"28":1450.954,"36":1859.444,"2":1848.487,"46":1646.048,"3":2059.721,"1":2074.502,"49":3316.483,"9":2497.988,"27":1456.181,"15":1440.695,"32":1628.702,"42":1868.995,"38":2080.278,"48":3101.693,"35":1886.275,"14":1667.8,"12":1875.647,"23":1867.483,"37":2485.643,"10":2502.201,"7":1897.698,"47":2523.621,"16":1705.128,"13":1902.246,"30":2128.046,"26":1911.089,"44":2541.214,"24":1694.422,"8":1462.754,"34":1463.487,"19":1679.487,"4":1921.046,"18":2164.028,"21":3851.806,"39":2138.084,"22":1917.444,"17":3865.102,"45":2116.107,"43":2545.837,"40":2109.85,"11":2736.03,"25":1893.145,"41":2099.552,"0":2095.165,"20":3146.153,"5":2514.491,"29":1240.038,"6":1456.335},"agentos-adaptive-restart":{"31":483.253,"33":954.525,"28":2274.481,"36":2531.035,"2":2329.637,"46":1906.622,"49":2971.117,"3":2766.789,"1":2533.075,"9":2740.075,"27":828.537,"15":1652.362,"32":2275.728,"42":2247.117,"48":3399.732,"38":2099.834,"35":1680.509,"14":1649.805,"12":2521.014,"23":2519.584,"37":2974.19,"10":2355.917,"47":2303.709,"7":2303.12,"16":2057.273,"13":2265.818,"30":1432.543,"44":2885.398,"26":2470.765,"24":2457.664,"8":1839.228,"34":789.2,"19":1220.763,"4":2654.294,"18":2706.848,"21":4099.27,"17":3808.649,"39":2337.848,"22":1882.426,"45":1651.441,"43":2693.504,"40":2860.214,"25":2242.784,"11":3002.522,"20":2256.093,"41":2488.569,"0":2490.563,"5":2713.875,"29":1492.987,"6":1266.337},"agentos":{"31":470.492,"2":466.775,"46":470.541,"49":1111.017,"3":456.498,"1":466.16,"9":712.2,"27":456.328,"15":461.268,"32":458.553,"48":933.644,"42":455.692,"38":464.9,"35":467.813,"14":718.987,"12":498.482,"23":498.49,"37":702.626,"10":692.192,"47":662.94,"7":458.194,"16":466.068,"13":664.08,"30":463.882,"44":676.728,"26":463.822,"24":476.88,"8":469.894,"34":459.615,"19":472.664,"21":1084.768,"4":458.497,"18":456.157,"17":1095.984,"39":458.238,"22":460.368,"45":670.46,"43":661.564,"11":670.665,"40":477.066,"25":468.054,"20":1126.54,"41":461.949,"0":464.859,"5":674.908,"29":464.851,"6":488.757,"33":27906.981,"28":28414.712,"36":28923.151}}},"ids":[31,33,28,36,2,46,49,3,1,9,27,15,32,48,42,38,35,14,12,23,37,10,47,7,16,13,30,44,26,24,8,34,19,21,4,18,17,39,22,45,43,11,40,25,20,41,0,5,29,6],"kernel":"6.6.87.2-microsoft-standard-WSL2","concurrency":4,"engines":["agentos-adaptive","agentos-adaptive-restart","agentos"],"tasks":{"0":"[mobile_data_issue]airplane_mode_on|data_mode_off[PERSONA:None]","1":"[mobile_data_issue]airplane_mode_on|bad_network_preference[PERSONA:Hard]","2":"[mobile_data_issue]data_saver_mode_on|user_abroad_roaming_enabled_off[PERSONA:Easy]","3":"[mobile_data_issue]bad_network_preference|bad_vpn|user_abroad_roaming_enabled_off[PERSONA:Easy]","4":"[mobile_data_issue]bad_network_preference|bad_vpn|user_abroad_roaming_disabled_on[PERSONA:None]","5":"[mobile_data_issue]data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Hard]","6":"[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Hard]","7":"[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|data_saver_mode_on[PERSONA:Hard]","8":"[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]","9":"[mobile_data_issue]airplane_mode_on|bad_network_preference|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]","10":"[mobile_data_issue]bad_network_preference|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Easy]","11":"[mobile_data_issue]bad_network_preference|bad_vpn|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Easy]","12":"[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]","13":"[mobile_data_issue]bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_enabled_off[PERSONA:Easy]","14":"[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_enabled_off[PERSONA:Easy]","15":"[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]","16":"[service_issue]airplane_mode_on|lock_sim_card_pin[PERSONA:Easy]","17":"[service_issue]airplane_mode_on|overdue_bill_suspension[PERSONA:None]","18":"[service_issue]airplane_mode_on|lock_sim_card_pin|unseat_sim_card[PERSONA:Hard]","19":"[service_issue]airplane_mode_on|lock_sim_card_pin|overdue_bill_suspension[PERSONA:Easy]","20":"[service_issue]airplane_mode_on|break_apn_settings|overdue_bill_suspension[PERSONA:None]","21":"[service_issue]break_apn_settings|overdue_bill_suspension|unseat_sim_card[PERSONA:Hard]","22":"[service_issue]break_apn_settings|lock_sim_card_pin|overdue_bill_suspension[PERSONA:Easy]","23":"[service_issue]airplane_mode_on|break_apn_settings|lock_sim_card_pin|unseat_sim_card[PERSONA:None]","24":"[service_issue]airplane_mode_on|contract_end_suspension|lock_sim_card_pin|unseat_sim_card[PERSONA:Hard]","25":"[service_issue]airplane_mode_on|break_apn_settings|lock_sim_card_pin|overdue_bill_suspension[PERSONA:Hard]","26":"[service_issue]airplane_mode_on|break_apn_settings|contract_end_suspension|lock_sim_card_pin[PERSONA:None]","27":"[service_issue]break_apn_settings|lock_sim_card_pin|overdue_bill_suspension|unseat_sim_card[PERSONA:Easy]","28":"[mms_issue]break_app_storage_permission|data_usage_exceeded[PERSONA:Easy]","29":"[mms_issue]break_apn_mms_setting|user_abroad_roaming_enabled_off[PERSONA:Hard]","30":"[mms_issue]bad_network_preference|user_abroad_roaming_disabled_on[PERSONA:None]","31":"[mms_issue]bad_network_preference|break_app_both_permissions[PERSONA:Easy]","32":"[mms_issue]airplane_mode_on|bad_network_preference|data_usage_exceeded[PERSONA:None]","33":"[mms_issue]break_app_storage_permission|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Easy]","34":"[mms_issue]bad_network_preference|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:None]","35":"[mms_issue]break_apn_mms_setting|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Hard]","36":"[mms_issue]bad_network_preference|break_app_sms_permission|user_abroad_roaming_disabled_on[PERSONA:Hard]","37":"[mms_issue]airplane_mode_on|break_app_both_permissions|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]","38":"[mms_issue]airplane_mode_on|bad_network_preference|break_apn_mms_setting|data_usage_exceeded[PERSONA:Hard]","39":"[mms_issue]break_apn_mms_setting|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:Hard]","40":"[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|data_usage_exceeded[PERSONA:Hard]","41":"[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_app_storage_permission|unseat_sim_card[PERSONA:Hard]","42":"[mms_issue]airplane_mode_on|bad_network_preference|break_app_storage_permission|data_mode_off|user_abroad_roaming_enabled_off[PERSONA:Easy]","43":"[mms_issue]bad_network_preference|break_app_sms_permission|data_mode_off|data_usage_exceeded|user_abroad_roaming_enabled_off[PERSONA:None]","44":"[mms_issue]airplane_mode_on|bad_network_preference|break_apn_mms_setting|data_mode_off|unseat_sim_card|user_abroad_roaming_disabled_off[PERSONA:Easy]","45":"[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]","46":"[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|unseat_sim_card|user_abroad_roaming_enabled_off[PERSONA:Hard]","47":"[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_enabled_off[PERSONA:None]","48":"[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_storage_permission|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Easy]","49":"[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_storage_permission|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_off[PERSONA:Easy]"}};
+const $=id=>document.getElementById(id);
+const names={linux:"Linux 直接执行",langgraph:"LangGraph",autogen:"AutoGen Core",crewai:"CrewAI Flow","aios-fifo":"AIOS FIFO 工具","aios-rr":"AIOS RR 工具",agentos:"AgentOS","agentos-always":"每次让出","agentos-pair":"按序整组进入","agentos-single":"按序每题一个名额"};
+const adaptive=data.engines.includes("agentos-adaptive"), primary=adaptive?"agentos-adaptive":"agentos";
+if(adaptive){
+  names.agentos="原版 AgentOS";
+  names[primary]="自适应 AgentOS";
+  names["agentos-adaptive-restart"]="自适应 · 重启收信";
+  $("heading").textContent="自适应调度如何改变吞吐与尾延迟？";
+  $("adaptive").hidden=false;
+}
+$("primary").textContent=$("first").textContent=names[primary];
+const status={ok:"完成",init_oom:"启动 OOM",run_oom:"运行 OOM",timeout:"整组超时"};
+const issues={airplane_mode_on:"飞行模式开启",bad_network_preference:"网络制式设置不当",bad_vpn:"VPN 异常",bad_wifi_calling:"Wi-Fi 通话异常",break_apn_mms_setting:"彩信接入点异常",break_apn_settings:"接入点配置异常",break_app_both_permissions:"短信与存储权限缺失",break_app_sms_permission:"短信权限缺失",break_app_storage_permission:"存储权限缺失",contract_end_suspension:"合约到期停机",data_mode_off:"移动数据关闭",data_saver_mode_on:"省流模式开启",data_usage_exceeded:"流量用尽",lock_sim_card_pin:"SIM 卡 PIN 锁定",overdue_bill_suspension:"欠费停机",unseat_sim_card:"SIM 卡松动",user_abroad_roaming_disabled_off:"境外，两端漫游均关闭",user_abroad_roaming_disabled_on:"境外，运营商侧漫游关闭",user_abroad_roaming_enabled_off:"境外，设备侧漫游关闭"};
+function topic(id){
+  const [,kind,codes]=data.tasks[id].match(/^\[(\w+)\]([a-z0-9_|]+)/);
+  const label={mobile_data_issue:"移动数据",service_issue:"网络服务",mms_issue:"彩信"}[kind];
+  return '<strong>'+label+'</strong>　'+codes.split("|").map(c=>issues[c]||c).join("、");
+}
+const N=data.ids.length, rows=data.metrics;
+const distinct=field=>[...new Set(rows.map(r=>r[field]))].sort((a,b)=>b-a);
+const options=(id,items,label)=>items.forEach(v=>$(id).add(new Option(label(v),v)));
+options("slots",distinct("slots"),s=>s+" 个");
+options("baseline",data.engines.filter(n=>n!==primary),n=>names[n]);
+if(adaptive) $("baseline").value="agentos";
+else if(data.engines.includes("autogen")) $("baseline").value="autogen";
+$("scope").textContent=N+" 道任务　·　"+data.concurrency+" 个并发工作流　·　2 核 CPU　·　禁用交换";
+$("platform").textContent=data.kernel+"　 ·　τ-bench 英文 Telecom　 ·　每档独立运行一次";
+const secs=t=>t==null?"—":(t/1000).toFixed(2)+" s";
+const pct=n=>(100*n/N).toFixed(N===50?0:1)+"%";
+const num=x=>x==null?"—":x.toFixed(2);
+const cell=(s,klass="")=>'<td class="'+klass+'">'+s+'</td>';
+const row=(n,s)=>'<tr class="'+(n===primary?"ours":"")+'">'+s+'</tr>';
+function resetMemory(){
+  const keep=$("memory").value;
+  const list=distinct("mib").filter(m=>data.times[$("slots").value+"x"+m]);
+  $("memory").replaceChildren();options("memory",list,m=>m+" MiB");
+  $("memory").value=list.includes(+keep)?keep:adaptive?Math.max(...list):list.includes(128)?128:Math.min(...list);
+  draw();
+}
+function curve(ours,theirs,base,deadline){
+  const X=t=>54+765*Math.log(1+t/200)/Math.log(151);
+  const Y=share=>203-181*share;
+  const ticks=[0,250,500,1000,2000,3000,5000,10000,20000,30000];
+  let plot='<g font-size="13" fill="#506573">';
+  for(const v of [0,.25,.5,.75,1]){
+    plot+='<path stroke="#dbe4e8" d="M54 '+Y(v)+'H819"/><text x="45" y="'+(Y(v)+4)+'" text-anchor="end">'+v*100+'%</text>';
+  }
+  for(const t of ticks){
+    const mark=deadline*1000===t;
+    plot+='<path stroke="'+(mark?"#bc592b":"#e6ebee")+'" stroke-dasharray="4 4" d="M'+X(t)+' 22V203"/>';
+    plot+='<text x="'+X(t)+'" y="225" text-anchor="middle" fill="'+(mark?"#aa421d":"#506573")+'">'+t/1000+'s</text>';
+  }
+  for(const [values,color] of [[theirs,"#486fa9"],[ours,"#08766b"]]){
+    let d="M54 203";
+    Object.values(values).sort((a,b)=>a-b).forEach((t,i)=>{d+="H"+X(Math.min(t,30000))+"V"+Y((i+1)/N);});
+    plot+='<path stroke="'+color+'" d="'+d+'H819" fill="none" stroke-width="2.8"/>';
+  }
+  $("legend").textContent=names[base];
+  $("curve").innerHTML=plot+"</g>";
+  const summary=v=>[1,3,5].map(t=>Object.values(v).filter(ms=>ms<=1000*t).length).join("、");
+  $("curvenote").textContent="1、3、5 秒内，"+names[primary]+" 分别交付 "+summary(ours)+" 题，"+names[base]+" 分别交付 "+summary(theirs)+" 题。横轴使用对数变换以显示短时差异，虚线标出当前时限。";
+}
+function draw(){
+  const s=+$("slots").value, m=+$("memory").value, t=+$("deadline").value;
+  const key="within_"+t+"s", selected=rows.filter(r=>r.slots===s&&r.mib===m);
+  const x=selected.find(r=>r.engine===primary), byName=data.times[s+"x"+m];
+  const card=(a,b)=>'<div><small>'+a+'</small><b>'+b+'</b></div>';
+  $("headline").innerHTML=card(names[primary]+" · "+t+" 秒内交付",x[key]+' <span>/ '+N+'</span>')+
+    card("成功任务 P95",secs(x.p95_ms))+card("整组内存峰值",x.peak_mib.toFixed(1)+' <span>MiB</span>')+
+    (adaptive?card("吞吐 · 题 / 秒",num(x.throughput)):card("累计让出次数",x.switches??"—"));
+  if(adaptive){
+    const old=selected.find(r=>r.engine==="agentos");
+    const diff=k=>x[k]!=null&&old[k]>0?(x[k]>old[k]?"增加 ":"减少 ")+Math.abs(100*(x[k]/old[k]-1)).toFixed(1)+"%":"无可比数据";
+    $("delta").textContent="相对原版，吞吐"+diff("throughput")+"，P95 "+diff("p95_ms")+"，最终交付 "+old.correct+" → "+x.correct+" 题";
+    $("admissions").textContent="新版成功任务共派发 "+(x.launches??0)+" 次，实际并行峰值 "+(x.peak_active??"—")+"，其中 "+x.single_grants+" 次按单名额准入。"+x.aged_grants+" 次派发时已等待至少 1 秒，"+x.inline_receives+" 次末步收信省去了重启 Worker。";
+  }
+  $("timeLabel").textContent=t+" 秒内交付";
+  $("comparison").innerHTML=selected.map(r=>{
+    const bar='<span class="bar"><i style="width:'+100*r[key]/N+'%"></i></span>'+pct(r[key]);
+    const times=Object.values(byName[r.engine]);
+    return row(r.engine,cell(names[r.engine])+cell(r.correct+"/"+N)+cell(bar)+cell(num(r.throughput))+
+      cell(secs(r.p50_ms))+cell(secs(r.p95_ms))+cell(secs(times.length?Math.max(...times):null))+
+      cell(r.peak_mib.toFixed(1)+" MiB")+cell(status[r.status],r.status==="ok"?"":"bad"));
+  }).join("");
+  $("note").textContent="执行名额是同一时刻可运行工具的上限。时延包括进入并发窗口后的排队与执行。切换时限可查看相同测量在不同交付要求下的结果。";
+  const f=$("measure").value==="within"?key:$("measure").value;
+  const ms=distinct("mib").filter(v=>data.times[s+"x"+v]);
+  const all=rows.filter(r=>r.slots===s);
+  const rate=f===key||f==="correct";
+  const hi=rate?N:Math.max(...all.map(r=>r[f]||0),1);
+  $("heathead").innerHTML="<tr><th>执行方式</th>"+ms.map(v=>"<th>"+v+" MiB</th>").join("")+"</tr>";
+  $("heatbody").innerHTML=data.engines.map(n=>row(n,cell(names[n])+ms.map(v=>{
+    const r=all.find(a=>a.engine===n&&a.mib===v), val=r[f];
+    const txt=val==null?"—":rate?pct(val):f==="p95_ms"?secs(val):f==="peak_mib"?val.toFixed(1)+" MiB":num(val);
+    const col=r.status==="ok"?"rgba(17,132,117,"+(.03+.23*(val||0)/hi)+")":"#ffecdf";
+    return cell('<span class="heat" style="background:'+col+'">'+txt+(r.status==="ok"?"":" · "+status[r.status])+"</span>");
+  }).join(""))).join("");
+  const base=$("baseline").value; $("other").textContent=names[base];
+  curve(byName[primary],byName[base],base,t);
+  let wins=0,total=0;
+  $("pairs").innerHTML=data.ids.map((id,i)=>{
+    const a=byName[primary][id], b=byName[base][id];
+    if(a!=null&&b!=null){total++;wins+=a<b?1:0;}
+    return "<tr>"+cell(i+1)+cell(id)+cell(secs(a))+cell(secs(b))+'<td style="text-align:left">'+topic(id)+"</td></tr>";
+  }).join("");
+  $("pairnote").textContent="双方均正确交付 "+total+" 题，其中"+names[primary]+" 更快 "+wins+" 题。不同框架的队列推进速度会改变每题遇到的排队条件。";
+}
+$("slots").onchange=resetMemory;
+for(const id of ["memory","deadline","measure","baseline"]) $(id).onchange=draw;
+resetMemory();
+</script>
+</html>

@@ -11,7 +11,7 @@ import sys
 from .context import MAX_BLOCKS
 from .model import model_settings, task_goal
 from .resources import doctor
-from .runtime import Journal, PEER_WAIT_POLICIES, Runtime, read_workflow, validate_workflow
+from .runtime import Journal, PEER_WAIT_POLICIES, POLICIES, Runtime, read_workflow, validate_workflow
 
 
 def positive(value):
@@ -34,7 +34,7 @@ def options():
     run = sub.add_parser("run", help="run a JSON workflow")
     run.add_argument("workflow", type=Path)
     peer_wait = run.add_mutually_exclusive_group()
-    peer_wait.add_argument("--peer-wait", choices=PEER_WAIT_POLICIES, default="block",
+    peer_wait.add_argument("--peer-wait", choices=PEER_WAIT_POLICIES,
                            help="choose how Workers wait for a peer message")
     peer_wait.add_argument("--yield-on-receive", dest="peer_wait", action="store_const", const="always",
                            default=argparse.SUPPRESS, help="alias for --peer-wait always")
@@ -43,7 +43,7 @@ def options():
     goal.add_argument("--context-file", type=Path, action="append", default=[], help="attach a UTF-8 text file")
     goal.add_argument("--timeout", type=positive, default=90, help="wall-clock seconds per Agent (default: 90)")
     for launch in (run, goal):
-        launch.add_argument("--policy", choices=("fifo", "aware"), default="fifo")
+        launch.add_argument("--policy", choices=POLICIES, default="fifo")
         launch.add_argument("--workers", type=positive, default=3)
         launch.add_argument("--model-slots", type=positive, default=1)
         launch.add_argument("--memory-mib", type=positive, default=288)
@@ -154,7 +154,7 @@ def main():
                 workflow = str(args.workflow) if args.command == "run" else None
                 journal.emit("run", workflow=workflow, system=doctor(), policy=args.policy,
                              workers=args.workers, memory_mib=args.memory_mib, model_slots=args.model_slots,
-                             peer_wait=peer_wait,
+                             peer_wait=runtime.peer_wait,
                              cgroup_root=str(args.cgroup_root) if args.cgroup_root else None)
                 summary = asyncio.run(runtime.run(tasks, context, channels=channels))
                 journal.emit("complete", counts=summary["counts"])

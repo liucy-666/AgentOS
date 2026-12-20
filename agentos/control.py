@@ -8,18 +8,18 @@ import time
 
 from .client import Client, query
 from .daemon import socket_path
-from .runtime import PEER_WAIT_POLICIES
+from .runtime import PEER_WAIT_POLICIES, POLICIES
 
 
 def launch_options(submit):
     submit.add_argument("--request-id", help="reuse the same workflow when retrying an identical submission")
     submit.add_argument("--workers", type=int)
     submit.add_argument("--model-slots", type=int)
-    submit.add_argument("--policy", choices=("fifo", "aware"), default="aware")
+    submit.add_argument("--policy", choices=POLICIES, default="aware")
     submit.add_argument("--token-budget", type=int)
     submit.add_argument("--wall-seconds", type=int)
     peer_wait = submit.add_mutually_exclusive_group()
-    peer_wait.add_argument("--peer-wait", choices=PEER_WAIT_POLICIES, default="block")
+    peer_wait.add_argument("--peer-wait", choices=PEER_WAIT_POLICIES)
     peer_wait.add_argument("--yield-on-receive", dest="peer_wait", action="store_const", const="always",
                            default=argparse.SUPPRESS, help="alias for --peer-wait always")
 
@@ -52,6 +52,10 @@ def top(client, once):
         print(f"AgentOS   workers {info['busy_workers']}/{info['workers']}   "
               f"reserved {info['reserved_mib']}/{info['memory_mib']} MiB   "
               f"workflows {info['active_workflows']}")
+        if info.get("adaptive"):
+            feedback = info["adaptive"]
+            print(f"Adaptive  limit={feedback['limit']}  reason={feedback['reason']}  "
+                  f"headroom={feedback['free_mib']} MiB  estimate={feedback['estimate_mib']} MiB")
         print("WORKFLOW          POLICY   PEER WAIT  WORKERS    MiB   TOKENS  TASK STATES")
         for row in overview["workflows"]:
             states = " ".join(f"{key}={count}" for key, count in sorted(row["states"].items()))
@@ -104,6 +108,8 @@ def main():
     request = vars(args).copy()
     client = Client(request.pop("socket"))
     op = request.pop("op")
+    if "policy" in request and request.get("peer_wait") is None:
+        request["peer_wait"] = "on-demand" if args.policy == "adaptive" else "block"
     key = request.get("workflow_id")
     try:
         if op == "top":

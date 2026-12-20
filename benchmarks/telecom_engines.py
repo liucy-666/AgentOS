@@ -12,7 +12,15 @@ from .retail_peer import Recorder
 
 
 ROLES = ("user", "assistant")
-EXPERIMENTS = ("agentos-always", "agentos-pair", "agentos-single")
+EXPERIMENTS = ("agentos-always", "agentos-pair", "agentos-single",
+               "agentos-adaptive", "agentos-adaptive-restart")
+
+
+class RestartReceiver(Runtime):
+    """Ablation only. Keep adaptive admission, restore the original final recv."""
+
+    def complete_receive(self, agent, progress):
+        self.transition(agent, "READY", channel=progress["channel"], step=progress["step"])
 
 
 def arguments(workspace, segment):
@@ -164,13 +172,18 @@ async def engine(name, workspace, cache, scope, slots):
 
         async def run_peer(case):
             journal = Recorder()
-            runtime = Runtime(journal, workers=local, memory_mib=MEMORY_MIB * slots, model_slots=1,
-                              policy="aware", compress=True, capacity=capacity, cgroup_root=scope, peer_wait=policy)
+            scheduler = "adaptive" if name.startswith("agentos-adaptive") else "aware"
+            cls = RestartReceiver if name == "agentos-adaptive-restart" else Runtime
+            runtime = cls(journal, workers=local, memory_mib=MEMORY_MIB * slots, model_slots=1,
+                          policy=scheduler, compress=True, capacity=capacity, cgroup_root=scope, peer_wait=policy)
             result = await runtime.run(peer_workflow(workspace, case),
                                        channels=[{"name": "phone", "members": list(ROLES)}])
             if result["counts"] != {"SUCCEEDED": 2}:
                 raise RuntimeError({key: r["error"] for key, r in result["states"].items()})
             trace = trace_metrics(journal.rows)
+            if scheduler == "adaptive":
+                trace["admissions"] = [r for r in journal.rows if r["event"] == "admission"]
+                trace["inline_receives"] = sum(bool(r.get("inline")) for r in journal.rows)
             steps = len(case["segments"])
             if trace["messages_delivered"] != steps or trace["peak_workers"] > slots:
                 raise RuntimeError("missing message or Worker limit violated")

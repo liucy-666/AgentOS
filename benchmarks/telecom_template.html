@@ -53,7 +53,7 @@ a{color:var(--teal)}
 </style>
 <main>
   <header><div><div class="brand">AGENTOS　/　TELECOM</div>
-    <h1>资源收紧后，谁能按时交付？</h1>
+    <h1 id="heading">资源收紧后，谁能按时交付？</h1>
     <p id="scope" class="label"></p></div><small>固定参考动作 · 离线工具实测</small>
   </header>
   <div class="controls">
@@ -62,6 +62,10 @@ a{color:var(--teal)}
     <label>交付时限<select id="deadline"><option value="1">1 秒</option><option value="2">2 秒</option><option selected value="3">3 秒</option><option value="5">5 秒</option></select></label>
   </div>
   <div class="grid" aria-live="polite" id="headline"></div>
+  <section hidden id="adaptive"><div class="pad">
+    <h2 id="delta"></h2>
+    <p class="label" id="admissions"></p>
+  </div></section>
   <section>
     <div class="pad head"><h2>同一资源上限下的表现</h2><small>吞吐按有效交付计算，单位为题 / 秒</small></div>
     <div class="scroll"><table><thead><tr><th>执行方式</th><th>最终交付</th><th id="timeLabel"></th><th>吞吐</th><th>中位数</th><th>P95</th><th>最长</th><th>峰值内存</th><th>进程状态</th></tr></thead><tbody id="comparison"></tbody></table></div>
@@ -76,11 +80,11 @@ a{color:var(--teal)}
   </section>
   <section>
     <div class="pad head"><h2>给定时间内，多少题能正确交付？</h2><label>对照组<select id="baseline"></select></label></div>
-    <div class="scroll"><div class="legend"><span>AgentOS</span><span id="legend"></span></div>
+    <div class="scroll"><div class="legend"><span id="primary"></span><span id="legend"></span></div>
       <div class="chart"><svg id="curve" viewBox="0 0 850 242" role="img" aria-label="两组任务随交付时限变化的累计交付率"></svg></div>
     </div>
     <p class="foot" id="curvenote"></p>
-    <div class="scroll" style="max-height:300px"><table><thead><tr><th>入场序号</th><th>任务 ID</th><th>AgentOS</th><th id="other"></th><th style="text-align:left">Telecom 场景</th></tr></thead><tbody id="pairs"></tbody></table></div>
+    <div class="scroll" style="max-height:300px"><table><thead><tr><th>入场序号</th><th>任务 ID</th><th id="first"></th><th id="other"></th><th style="text-align:left">Telecom 场景</th></tr></thead><tbody id="pairs"></tbody></table></div>
     <p class="foot" id="pairnote"></p>
   </section>
   <section class="pad">
@@ -96,6 +100,15 @@ a{color:var(--teal)}
 const data=/*DATA*/;
 const $=id=>document.getElementById(id);
 const names={linux:"Linux 直接执行",langgraph:"LangGraph",autogen:"AutoGen Core",crewai:"CrewAI Flow","aios-fifo":"AIOS FIFO 工具","aios-rr":"AIOS RR 工具",agentos:"AgentOS","agentos-always":"每次让出","agentos-pair":"按序整组进入","agentos-single":"按序每题一个名额"};
+const adaptive=data.engines.includes("agentos-adaptive"), primary=adaptive?"agentos-adaptive":"agentos";
+if(adaptive){
+  names.agentos="原版 AgentOS";
+  names[primary]="自适应 AgentOS";
+  names["agentos-adaptive-restart"]="自适应 · 重启收信";
+  $("heading").textContent="自适应调度如何改变吞吐与尾延迟？";
+  $("adaptive").hidden=false;
+}
+$("primary").textContent=$("first").textContent=names[primary];
 const status={ok:"完成",init_oom:"启动 OOM",run_oom:"运行 OOM",timeout:"整组超时"};
 const issues={airplane_mode_on:"飞行模式开启",bad_network_preference:"网络制式设置不当",bad_vpn:"VPN 异常",bad_wifi_calling:"Wi-Fi 通话异常",break_apn_mms_setting:"彩信接入点异常",break_apn_settings:"接入点配置异常",break_app_both_permissions:"短信与存储权限缺失",break_app_sms_permission:"短信权限缺失",break_app_storage_permission:"存储权限缺失",contract_end_suspension:"合约到期停机",data_mode_off:"移动数据关闭",data_saver_mode_on:"省流模式开启",data_usage_exceeded:"流量用尽",lock_sim_card_pin:"SIM 卡 PIN 锁定",overdue_bill_suspension:"欠费停机",unseat_sim_card:"SIM 卡松动",user_abroad_roaming_disabled_off:"境外，两端漫游均关闭",user_abroad_roaming_disabled_on:"境外，运营商侧漫游关闭",user_abroad_roaming_enabled_off:"境外，设备侧漫游关闭"};
 function topic(id){
@@ -107,20 +120,21 @@ const N=data.ids.length, rows=data.metrics;
 const distinct=field=>[...new Set(rows.map(r=>r[field]))].sort((a,b)=>b-a);
 const options=(id,items,label)=>items.forEach(v=>$(id).add(new Option(label(v),v)));
 options("slots",distinct("slots"),s=>s+" 个");
-options("baseline",data.engines.filter(n=>n!=="agentos"),n=>names[n]);
-if(data.engines.includes("autogen")) $("baseline").value="autogen";
+options("baseline",data.engines.filter(n=>n!==primary),n=>names[n]);
+if(adaptive) $("baseline").value="agentos";
+else if(data.engines.includes("autogen")) $("baseline").value="autogen";
 $("scope").textContent=N+" 道任务　·　"+data.concurrency+" 个并发工作流　·　2 核 CPU　·　禁用交换";
 $("platform").textContent=data.kernel+"　 ·　τ-bench 英文 Telecom　 ·　每档独立运行一次";
 const secs=t=>t==null?"—":(t/1000).toFixed(2)+" s";
 const pct=n=>(100*n/N).toFixed(N===50?0:1)+"%";
 const num=x=>x==null?"—":x.toFixed(2);
 const cell=(s,klass="")=>'<td class="'+klass+'">'+s+'</td>';
-const row=(n,s)=>'<tr class="'+(n==="agentos"?"ours":"")+'">'+s+'</tr>';
+const row=(n,s)=>'<tr class="'+(n===primary?"ours":"")+'">'+s+'</tr>';
 function resetMemory(){
   const keep=$("memory").value;
   const list=distinct("mib").filter(m=>data.times[$("slots").value+"x"+m]);
   $("memory").replaceChildren();options("memory",list,m=>m+" MiB");
-  $("memory").value=list.includes(+keep)?keep:list.includes(128)?128:Math.min(...list);
+  $("memory").value=list.includes(+keep)?keep:adaptive?Math.max(...list):list.includes(128)?128:Math.min(...list);
   draw();
 }
 function curve(ours,theirs,base,deadline){
@@ -144,16 +158,22 @@ function curve(ours,theirs,base,deadline){
   $("legend").textContent=names[base];
   $("curve").innerHTML=plot+"</g>";
   const summary=v=>[1,3,5].map(t=>Object.values(v).filter(ms=>ms<=1000*t).length).join("、");
-  $("curvenote").textContent="1、3、5 秒内，AgentOS 分别交付 "+summary(ours)+" 题，"+names[base]+" 分别交付 "+summary(theirs)+" 题。横轴使用对数变换以显示短时差异，虚线标出当前时限。";
+  $("curvenote").textContent="1、3、5 秒内，"+names[primary]+" 分别交付 "+summary(ours)+" 题，"+names[base]+" 分别交付 "+summary(theirs)+" 题。横轴使用对数变换以显示短时差异，虚线标出当前时限。";
 }
 function draw(){
   const s=+$("slots").value, m=+$("memory").value, t=+$("deadline").value;
   const key="within_"+t+"s", selected=rows.filter(r=>r.slots===s&&r.mib===m);
-  const x=selected.find(r=>r.engine==="agentos"), byName=data.times[s+"x"+m];
+  const x=selected.find(r=>r.engine===primary), byName=data.times[s+"x"+m];
   const card=(a,b)=>'<div><small>'+a+'</small><b>'+b+'</b></div>';
-  $("headline").innerHTML=card("AgentOS · "+t+" 秒内交付",x[key]+' <span>/ '+N+'</span>')+
+  $("headline").innerHTML=card(names[primary]+" · "+t+" 秒内交付",x[key]+' <span>/ '+N+'</span>')+
     card("成功任务 P95",secs(x.p95_ms))+card("整组内存峰值",x.peak_mib.toFixed(1)+' <span>MiB</span>')+
-    card("累计让出次数",x.switches??"—");
+    (adaptive?card("吞吐 · 题 / 秒",num(x.throughput)):card("累计让出次数",x.switches??"—"));
+  if(adaptive){
+    const old=selected.find(r=>r.engine==="agentos");
+    const diff=k=>x[k]!=null&&old[k]>0?(x[k]>old[k]?"增加 ":"减少 ")+Math.abs(100*(x[k]/old[k]-1)).toFixed(1)+"%":"无可比数据";
+    $("delta").textContent="相对原版，吞吐"+diff("throughput")+"，P95 "+diff("p95_ms")+"，最终交付 "+old.correct+" → "+x.correct+" 题";
+    $("admissions").textContent="新版成功任务共派发 "+(x.launches??0)+" 次，实际并行峰值 "+(x.peak_active??"—")+"，其中 "+x.single_grants+" 次按单名额准入。"+x.aged_grants+" 次派发时已等待至少 1 秒，"+x.inline_receives+" 次末步收信省去了重启 Worker。";
+  }
   $("timeLabel").textContent=t+" 秒内交付";
   $("comparison").innerHTML=selected.map(r=>{
     const bar='<span class="bar"><i style="width:'+100*r[key]/N+'%"></i></span>'+pct(r[key]);
@@ -176,14 +196,14 @@ function draw(){
     return cell('<span class="heat" style="background:'+col+'">'+txt+(r.status==="ok"?"":" · "+status[r.status])+"</span>");
   }).join(""))).join("");
   const base=$("baseline").value; $("other").textContent=names[base];
-  curve(byName.agentos,byName[base],base,t);
+  curve(byName[primary],byName[base],base,t);
   let wins=0,total=0;
   $("pairs").innerHTML=data.ids.map((id,i)=>{
-    const a=byName.agentos[id], b=byName[base][id];
+    const a=byName[primary][id], b=byName[base][id];
     if(a!=null&&b!=null){total++;wins+=a<b?1:0;}
     return "<tr>"+cell(i+1)+cell(id)+cell(secs(a))+cell(secs(b))+'<td style="text-align:left">'+topic(id)+"</td></tr>";
   }).join("");
-  $("pairnote").textContent="双方均正确交付 "+total+" 题，其中 AgentOS 更快 "+wins+" 题。不同框架的队列推进速度会改变每题遇到的排队条件。";
+  $("pairnote").textContent="双方均正确交付 "+total+" 题，其中"+names[primary]+" 更快 "+wins+" 题。不同框架的队列推进速度会改变每题遇到的排队条件。";
 }
 $("slots").onchange=resetMemory;
 for(const id of ["memory","deadline","measure","baseline"]) $(id).onchange=draw;

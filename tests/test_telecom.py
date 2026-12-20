@@ -5,6 +5,7 @@ import unittest
 
 from benchmarks.telecom_data import make_case
 from benchmarks.telecom_report import summarize
+from benchmarks.adaptive_report import ADAPTIVE, scheduling_stats, validate_pair
 
 
 class TelecomChecks(unittest.TestCase):
@@ -88,3 +89,23 @@ class TelecomChecks(unittest.TestCase):
         self.resources["limits"]["memory.max"] = "max"
         with self.assertRaisesRegex(ValueError, "resource mismatch"):
             self.summary()
+
+    def test_adaptive_reports_reject_unpaired_inputs_and_excess_admissions(self):
+        old = dict(self.manifest, ids=list(range(50)), engines=["agentos", "linux"])
+        new = dict(old, engines=[ADAPTIVE])
+        validate_pair(old, new)
+        for change in ({"ids": list(reversed(old["ids"]))}, {"concurrency": 5}, {"tasks": []}):
+            with self.assertRaises(ValueError):
+                validate_pair(old, {**new, **change})
+        row = {"correct": True, "id": 1, "worker_launches": 1, "resume_ms": [.04],
+               "inline_receives": 1, "admissions": [{"active": 1, "local_active": 0,
+               "limit": 2, "waited_ms": 1500, "aged": True, "continuation": True, "contenders": 2}]}
+        self.write("rows.jsonl", row)
+        path = self.root / "rows.jsonl"
+        self.assertEqual(scheduling_stats(path, 2)["aged_grants"], 1)
+        with self.assertRaisesRegex(ValueError, "admission"):
+            scheduling_stats(path, 1)
+        row["admissions"][0]["limit"] = 1
+        self.write("rows.jsonl", row)
+        with self.assertRaisesRegex(ValueError, "admission"):
+            scheduling_stats(path, 2)

@@ -1,5 +1,11 @@
 # AgentOS 验证报告
 
+## 0.4.0 自适应调度
+
+Ubuntu 22.04 WSL2 委派 cgroup 下，Python 3.11.17 的 45 项测试全部通过，无跳过。新增验证包含等待者取消、发送者依赖、多方通信、收信预期不符、服务崩溃后的恢复、内存反馈和对照数据校验。在临时目录离线安装 0.4.0 wheel 后，使用 Python 3.10.12 从源码目录外运行 `team_review.json`，1 个 Worker 完成 3 个 Agent。此轮未重新验证原生 openEuler。
+
+[Telecom 资源对照](adaptive.md)包含 64 组主实验、8 组换序复测和 3 组消融。另有一组运行中改变 `memory.high` 的验证。原始数据、日志、安装包和带 SHA-256 清单的 `AgentOS-Adaptive-evidence.zip` 位于本机 `ccfa-workfiles/checks/adaptive/`，不进入 Git。
+
 ## 0.3.0 用户版
 
 Ubuntu 22.04 WSL2 与 openEuler 24.03 LTS SP3 的原生发行版内核各通过 31 项测试，均无跳过。新增验收覆盖用户脚本与依赖结果、三人通道按来源接收、提交去重、客户端超时和工作流取消。两项故障测试直接杀掉服务，分别检查已停放的接收方和已确认发送的运行中 Worker。重启后两种情形都只发出预期的三条业务消息。

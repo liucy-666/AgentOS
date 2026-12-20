@@ -18,6 +18,9 @@ if [[ ! -d "$cache/wheels" ]]; then
     --dest "$cache/wheels" -r benchmarks/telecom-wheels.txt
 fi
 python -B -m benchmarks.telecom_data "$cache" "$output/prepared"
+if [[ ${3:-} == --prepare-only ]]; then
+  exit 0
+fi
 run_cell_matrix() {
   python -B -m benchmarks.telecom --prepared "$output/prepared" --cache "$cache" \
     --out "$output/$1" --seed "${TELECOM_SEED:-2026}" --concurrency 4 "${@:2}" | tee "$output/$1.log"

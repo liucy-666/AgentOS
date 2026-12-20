@@ -1,4 +1,4 @@
-# AgentOS 0.3.0 用户指南
+# AgentOS 0.4.0 用户指南
 
 面向一台 Linux 主机上的一个用户。AgentOS 管理工作流、进程、预算和消息，底层仍由 Linux 内核管理 CPU、内存和命名空间。它没有多租户认证、跨主机调度或共享公网接口。请让本地控制套接字和状态库只对本人可读写。
 
@@ -14,7 +14,7 @@ agentos doctor
 agentos run examples/team_review.json --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
 ```
 
-安装已有 wheel 时可将 `pip install .` 换成 `pip install /path/to/agentos_runtime-0.3.0-py3-none-any.whl`。运行包只依赖 Python 标准库和 Linux 系统接口。第三方框架仅用于对照实验。
+安装已有 wheel 时可将 `pip install .` 换成 `pip install /path/to/agentos_runtime-0.4.0-py3-none-any.whl`。运行包只依赖 Python 标准库和 Linux 系统接口。第三方框架仅用于对照实验。
 
 预期三个任务均为 `SUCCEEDED`，`lead` 先收到 `reviewer`，再读取之前到达的 `tester` 消息。加 `--live` 看状态转换，加 `--events` 指定一个新文件保存事件。一次性运行退出后没有常驻服务。
 
@@ -38,6 +38,21 @@ agentctl run examples/team_review.json --workers 1 --peer-wait on-demand --polic
 `status` 显示模型名、资源预留和 `sandbox_configured`。后者检查命令和控制器配置，实际执行仍可能受主机命名空间策略限制。`top` 在交互终端每秒刷新工作流与各状态的任务数。`reserved_mib` 是调度预算之和，不能当进程物理内存用量。守护进程的 `--memory-mib` 控制准入，每个受管 Worker 另有 `memory.max`。需要整组硬上限时，应在上级服务或 scope 设置 `MemoryMax` 等资源控制。
 
 要让 systemd 用户管理器在登录后启动服务，可在激活安装环境后执行 `bash scripts/install-user-service.sh`。如已获得三个控制器的用户委派，可以用 `bash scripts/install-user-service.sh --sandbox`。二选一即可。脚本写入用户配置下的 `systemd/user/agentos.service`，遇到已有文件会停止。用 `systemctl --user status agentos.service` 检查，用 `journalctl --user -u agentos.service` 查错，用 `systemctl --user disable --now agentos.service` 停用。前台实例和 systemd 实例不要同时使用同一个数据库或套接字。
+
+## 按工作流开启自适应调度
+
+服务启动后，在另一个终端提交并发工作流。每个工作流可以使用最多两个 Worker，所有工作流仍共享启动服务时指定的总限额。
+
+```bash
+for i in 1 2 3 4; do
+  agentctl submit examples/team_review.json --policy adaptive --workers 2 --id-only
+done
+agentctl top --once
+```
+
+`agentctl watch 工作流ID` 可回看每次 `admission`。其中 `limit` 是当时的全局自适应上限，`active` 是本次派发前的全局占用，`waited_ms` 为候选就绪和本工作流上次获调度两者中较晚时刻算起的等待。服务空闲时，`top` 保留最近一次自适应决策。直接调用 Python 客户端时可以用 `client.submit(workflow, policy="adaptive")`。
+
+该策略默认启用 `on-demand`。手动指定 `--peer-wait block` 会让等待者占用 Worker，名额不足时可能等到超时。使用 Linux 的内存反馈需要可读的委派 cgroup，且本组或其祖先设置有限的 `memory.max` 或 `memory.high`。没有此条件时仍有任务预算、工作流间排序和可用的 PSI 读数。详见[调度机制及数据](adaptive.md)。
 
 ## 查看、等待与取消
 

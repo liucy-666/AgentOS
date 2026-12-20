@@ -85,14 +85,25 @@ class Mailboxes:
         for message in messages:
             self.send(message["channel"], message["sender"], target, message["value"])
 
+    def take(self, name, member, source=None):
+        index = self.matching_index(name, member, source)
+        if index is None:
+            return None
+        inbox = self.inboxes[name, member]
+        message = inbox[index]
+        del inbox[index]
+        self.pending -= 1
+        if not inbox:
+            self.arrived[name, member].clear()
+        return message
+
     async def receive(self, name, member, timeout, *, wait=True, yield_when=None, deadline=None, source=None):
         self.authorize(name, member)
         receive_timeout(timeout)
-        inbox = self.inboxes[name, member]
         arrived = self.arrived[name, member]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout if deadline is None else deadline
-        while (index := self.matching_index(name, member, source)) is None:
+        while (delivery := self.take(name, member, source)) is None:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise ValueError("peer receive timed out")
@@ -105,12 +116,7 @@ class Mailboxes:
                 await asyncio.wait_for(arrived.wait(), min(0.025, remaining) if yield_when else remaining)
             except asyncio.TimeoutError:
                 pass
-        message = inbox[index]
-        del inbox[index]
-        self.pending -= 1
-        if not inbox:
-            arrived.clear()
-        return message
+        return delivery
 
     def discard(self, member):
         for name, members in self.members.items():

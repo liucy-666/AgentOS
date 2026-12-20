@@ -60,7 +60,8 @@ def summarize(path, manifest, config, name):
         raise ValueError(f"excess concurrency: {path}")
     valid = [r for r in rows if r["correct"]]
     times = [r["ms"] for r in valid]
-    switches = [sum(r["park_ms"] + r["resume_ms"]) for r in valid if "park_ms" in r]
+    # Keep the same summation algorithm across Python 3.11 and 3.12+.
+    switches = [math.fsum(r["park_ms"] + r["resume_ms"]) for r in valid if "park_ms" in r]
     full_stalls = next(line for line in resources["memory_pressure"].splitlines() if line.startswith("full "))
     summary = {
         "engine": name, "slots": slots, "mib": memory, "status": status, "offered": len(ids),
@@ -77,7 +78,7 @@ def summarize(path, manifest, config, name):
         "full_stall_ms": int(full_stalls.split("total=")[1])/1000,
         "switches": sum(len(r["park_ms"]) for r in valid) if switches else None,
         "median_switch_ms_per_case": statistics.median(switches) if switches else None,
-        "total_switch_ms": sum(switches) if switches else None,
+        "total_switch_ms": math.fsum(switches) if switches else None,
         "launches": sum(r["worker_launches"] for r in valid) if switches else None,
     }
     return summary, {r["id"]: round(r["ms"], 3) for r in valid}
@@ -120,7 +121,7 @@ def export(data, out):
         writer.writerows(data["metrics"])
     template = Path(__file__).with_name("telecom_template.html").read_text(encoding="utf-8")
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
-    out.with_suffix(".html").write_text(template.replace("/*DATA*/", payload), encoding="utf-8")
+    out.with_suffix(".html").write_text(template.replace("/*DATA*/", payload), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

@@ -82,7 +82,9 @@ def trace_metrics(events):
             resume_started[task_id] = now
         elif kind == "peer_recv":
             messages += 1
-            if task_id in resume_started:
+            if event.get("inline"):
+                resume_ms.append(event["resume_ms"])
+            elif task_id in resume_started:
                 resume_ms.append(now - resume_started.pop(task_id))
     if live:
         raise RuntimeError("Worker did not exit")

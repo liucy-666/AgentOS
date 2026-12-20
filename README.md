@@ -2,7 +2,7 @@
 
 AgentOS 是一个 Linux 用户态多 Agent 运行时。每个任务实例有自己的 Agent 控制块，记录父 Agent、依赖、运行状态、重试次数、资源预算、上下文引用和 Worker PID。调度器通过独立进程执行任务，接收结果后更新依赖图并唤醒后续任务。
 
-**0.3.0 单机版**　[用户指南](docs/user-guide.md) · [Telecom 资源对照](docs/telecom.md) · [Retail 实测报告](docs/retail-report.html) · [基准选择与复现实验](docs/baselines.md) · [架构](docs/architecture.md)
+**0.4.0 单机版**　[用户指南](docs/user-guide.md) · [自适应调度实测](docs/adaptive.md) · [交互对比](docs/adaptive.html) · [原版 Telecom](docs/telecom.md) · [Retail 实测报告](docs/retail-report.html) · [基准选择与复现实验](docs/baselines.md) · [架构](docs/architecture.md)
 
 ## 从一个 Worker 运行三个 Agent
 
@@ -16,6 +16,8 @@ agentos run examples/team_review.json --workers 1 --memory-mib 96 --policy fifo 
 ```
 
 示例中，测试员先提交消息，组长要求先读评审员的回复。组长让出唯一的 Worker，评审员得以运行。组长恢复后按指定顺序读取两条消息。预期 `counts` 中有 3 个 `SUCCEEDED`。
+
+用 `agentos run examples/team_review.json --workers 1 --policy adaptive --live` 试用自适应调度。它默认按需让出 Worker，并根据内存余量、消息依赖和等待时长分配名额。多个工作流要共享调度器，请向同一个守护进程提交，使用 `agentctl submit 文件名 --policy adaptive`。原有调度方式及默认值保留。
 
 实际项目可以在已获得 cgroup v2 委派、安装 bubblewrap 的 Linux 上启动常驻服务。下列命令使用 systemd 临时 scope，需要本机有创建该 scope 的权限。
 

@@ -15,7 +15,7 @@ import time
 import uuid
 
 from .resources import Cgroups, delegated_service_root, doctor
-from .runtime import Capacity, Journal, PEER_WAIT_POLICIES, Runtime, TERMINAL, validate_workflow
+from .runtime import Capacity, Journal, PEER_WAIT_POLICIES, POLICIES, Runtime, TERMINAL, validate_workflow
 
 
 MAX_LINE = 64 * 1024 * 1024
@@ -194,6 +194,7 @@ class Service:
                 "workers": self.capacity.workers, "busy_workers": len(self.capacity.active),
                 "memory_mib": self.capacity.memory_mib, "reserved_mib": sum(a.memory_mib for a in active),
                 "model_slots": self.capacity.model_slots, "model": model, "sandbox_configured": sandbox,
+                "adaptive": self.capacity.adaptive.status if self.capacity.adaptive else None,
                 "system": doctor()}
 
     def top(self):
@@ -284,8 +285,10 @@ class Service:
         for name in ("workers", "model_slots"):
             if type(options[name]) is not int or not 1 <= options[name] <= getattr(self.options, name):
                 raise ValueError(f"{name} is outside the daemon capacity")
-        if options["policy"] not in ("fifo", "aware"):
+        if options["policy"] not in POLICIES:
             raise ValueError("unknown scheduling policy")
+        if options["policy"] == "adaptive" and options["peer_wait"] is None and not options["yield_on_receive"]:
+            options["peer_wait"] = "on-demand"
         if type(options["yield_on_receive"]) is not bool:
             raise ValueError("yield_on_receive must be a boolean")
         if options["peer_wait"] is not None and options["peer_wait"] not in PEER_WAIT_POLICIES:
