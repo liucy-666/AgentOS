@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentOS · Telecom 资源对照实验</title>
+<style>
+:root{--ink:#142a37;--soft:#506573;--line:#dae2e6;--teal:#08766b;--blue:#486fa9;--bad:#aa421d}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#f4f6f7;font:15px/1.55 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1170px;margin:0 auto;padding:36px 26px 54px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+small,.label{color:var(--soft);font-size:13px}
+.brand{font:bold 13px ui-monospace,monospace;color:var(--teal);letter-spacing:1px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,4vw,36px);letter-spacing:-1px;line-height:1.4;padding:6px 0}
+h2{font-size:19px;line-height:1.4}
+section{margin-top:20px;background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.pad{padding:22px 24px}
+.head,.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.controls{margin-top:20px;justify-content:flex-start;gap:10px 24px}
+label{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+select{font:inherit;background:#fff;color:var(--ink);padding:7px 10px;border:1px solid #b6c4cb;border-radius:7px}
+select:focus-visible,summary:focus-visible{outline:3px solid var(--teal)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);margin:19px 0 0;background:#123748;color:white;border-radius:14px}
+.grid>div{padding:19px 24px}.grid small{color:#c2d7de;display:block}
+.grid b{font-size:27px;letter-spacing:-.4px}.grid b span{font-size:15px;font-weight:400;color:#d1e1e5}
+.grid .highlight{color:#83edce}
+.scroll{overflow:auto;padding:0 24px}
+table{border-collapse:collapse;text-align:right;width:100%;font-size:14px;white-space:nowrap}
+th,td{padding:11px;border-bottom:1px solid #e6eaed}
+th{color:var(--soft);font-weight:500;background:#f4f7f8;font-size:13px}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:white;z-index:1;font-weight:600}
+th:first-child{background:#f4f7f8}
+.ours td,.ours td:first-child{background:#ebf8f5;color:var(--teal);font-weight:650}
+.bad{color:var(--bad)}
+.bar{display:inline-block;width:clamp(60px,9vw,115px);height:8px;background:#e4eaef;border-radius:3px;overflow:hidden;vertical-align:middle;margin-right:8px}
+.bar i{display:block;height:100%;background:var(--blue)}.ours .bar i{background:var(--teal)}
+.foot{color:var(--soft);font-size:13px;padding:15px 24px 18px}
+.heat{padding:8px 12px;border-radius:6px;display:block;text-align:center;font-weight:600}
+.pair td,.pair th{text-align:center}
+#pairs td:last-child{white-space:normal;min-width:235px}
+details{color:var(--soft);font-size:14px}
+summary{cursor:pointer;font-weight:650;color:var(--ink)}
+details p{margin-top:10px}
+.chart{margin:0 auto 10px;min-width:530px}
+.chart svg{display:block;width:100%;height:auto}
+.legend{display:flex;align-items:center;gap:16px;font-size:14px;flex-wrap:wrap}
+.legend span:before{content:"";display:inline-block;width:19px;height:3px;vertical-align:middle;margin-right:6px;background:var(--teal)}
+.legend span+span:before{background:var(--blue)}
+footer{margin-top:19px;font-size:13px;color:var(--soft)}
+a{color:var(--teal)}
+@media(max-width:740px){main{padding:20px 12px}.grid{grid-template-columns:1fr 1fr}.grid>div{padding:13px 16px}.pad{padding:16px}.scroll{padding:0 10px}.foot{padding:12px 16px}.grid b{font-size:24px}.controls{gap:8px 16px}th,td{padding:9px 8px}.head{align-items:flex-start}}
+</style>
+<main>
+  <header><div><div class="brand">AGENTOS　/　TELECOM</div>
+    <h1>资源收紧后，谁能按时交付？</h1>
+    <p id="scope" class="label"></p></div><small>固定参考动作 · 离线工具实测</small>
+  </header>
+  <div class="controls">
+    <label>执行名额<select id="slots"></select></label>
+    <label>内存上限<select id="memory"></select></label>
+    <label>交付时限<select id="deadline"><option value="1">1 秒</option><option value="2">2 秒</option><option selected value="3">3 秒</option><option value="5">5 秒</option></select></label>
+  </div>
+  <div class="grid" aria-live="polite" id="headline"></div>
+  <section>
+    <div class="pad head"><h2>同一资源上限下的表现</h2><small>吞吐按有效交付计算，单位为题 / 秒</small></div>
+    <div class="scroll"><table><thead><tr><th>执行方式</th><th>最终交付</th><th id="timeLabel"></th><th>吞吐</th><th>中位数</th><th>P95</th><th>最长</th><th>峰值内存</th><th>进程状态</th></tr></thead><tbody id="comparison"></tbody></table></div>
+    <p id="note" class="foot"></p>
+  </section>
+  <section>
+    <div class="pad head"><h2>固定执行名额，逐档降低内存</h2>
+      <label>指标<select id="measure"><option value="within">按时交付率</option><option value="correct">最终交付率</option><option value="p95_ms">P95 延迟</option><option value="throughput">吞吐</option><option value="peak_mib">内存峰值</option><option value="mean_cores">平均 CPU 核数</option></select></label>
+    </div>
+    <div class="scroll"><table class="pair"><thead id="heathead"></thead><tbody id="heatbody"></tbody></table></div>
+    <p class="foot">深色代表该指标数值较大。平均 CPU 核数按整组 CPU 秒除以墙钟秒计算，包含启动。OOM 表示内核因内存不足终止了本组进程。中止组的吞吐留空，未交付任务计入总分母。</p>
+  </section>
+  <section>
+    <div class="pad head"><h2>给定时间内，多少题能正确交付？</h2><label>对照组<select id="baseline"></select></label></div>
+    <div class="scroll"><div class="legend"><span>AgentOS</span><span id="legend"></span></div>
+      <div class="chart"><svg id="curve" viewBox="0 0 850 242" role="img" aria-label="两组任务随交付时限变化的累计交付率"></svg></div>
+    </div>
+    <p class="foot" id="curvenote"></p>
+    <div class="scroll" style="max-height:300px"><table><thead><tr><th>入场序号</th><th>任务 ID</th><th>AgentOS</th><th id="other"></th><th style="text-align:left">Telecom 场景</th></tr></thead><tbody id="pairs"></tbody></table></div>
+    <p class="foot" id="pairnote"></p>
+  </section>
+  <section class="pad">
+    <details><summary>实验口径与可比范围</summary>
+      <p>英文 Telecom 固定题集。双方调用真实工具，传递更新后的设备和运营商数据库。按官方参考顺序执行动作，额外查询设备状态及账户。核对逐步返回值摘要、终态、调用次数和环境断言。未重新推理，不计官方答题得分。</p>
+      <p>所有配置整组限制 2 核、禁用交换、最多 256 个进程或线程。每个工具回合使用相同 bubblewrap 沙箱。AgentOS 使用按需让出，其他框架按自身机制异步等待。AIOS 每个名额对应一个共享队列的工具消费者，只测工具调度组件。</p>
+      <p>进入并发窗口后开始计时，包括内部排队，排除框架初始化。每题运行超时 30 秒。选择时限只改变按时交付统计。成功延迟按最近秩计算。内存包含启动阶段与 cgroup 计入的文件缓存，单次峰值受缓存状态影响。</p>
+    </details>
+  </section>
+  <footer id="platform"></footer>
+</main>
+<script>
+const data=/*DATA*/;
+const $=id=>document.getElementById(id);
+const names={linux:"Linux 直接执行",langgraph:"LangGraph",autogen:"AutoGen Core",crewai:"CrewAI Flow","aios-fifo":"AIOS FIFO 工具","aios-rr":"AIOS RR 工具",agentos:"AgentOS","agentos-always":"每次让出","agentos-pair":"按序整组进入","agentos-single":"按序每题一个名额"};
+const status={ok:"完成",init_oom:"启动 OOM",run_oom:"运行 OOM",timeout:"整组超时"};
+const issues={airplane_mode_on:"飞行模式开启",bad_network_preference:"网络制式设置不当",bad_vpn:"VPN 异常",bad_wifi_calling:"Wi-Fi 通话异常",break_apn_mms_setting:"彩信接入点异常",break_apn_settings:"接入点配置异常",break_app_both_permissions:"短信与存储权限缺失",break_app_sms_permission:"短信权限缺失",break_app_storage_permission:"存储权限缺失",contract_end_suspension:"合约到期停机",data_mode_off:"移动数据关闭",data_saver_mode_on:"省流模式开启",data_usage_exceeded:"流量用尽",lock_sim_card_pin:"SIM 卡 PIN 锁定",overdue_bill_suspension:"欠费停机",unseat_sim_card:"SIM 卡松动",user_abroad_roaming_disabled_off:"境外，两端漫游均关闭",user_abroad_roaming_disabled_on:"境外，运营商侧漫游关闭",user_abroad_roaming_enabled_off:"境外，设备侧漫游关闭"};
+function topic(id){
+  const [,kind,codes]=data.tasks[id].match(/^\[(\w+)\]([a-z0-9_|]+)/);
+  const label={mobile_data_issue:"移动数据",service_issue:"网络服务",mms_issue:"彩信"}[kind];
+  return '<strong>'+label+'</strong>　'+codes.split("|").map(c=>issues[c]||c).join("、");
+}
+const N=data.ids.length, rows=data.metrics;
+const distinct=field=>[...new Set(rows.map(r=>r[field]))].sort((a,b)=>b-a);
+const options=(id,items,label)=>items.forEach(v=>$(id).add(new Option(label(v),v)));
+options("slots",distinct("slots"),s=>s+" 个");
+options("baseline",data.engines.filter(n=>n!=="agentos"),n=>names[n]);
+if(data.engines.includes("autogen")) $("baseline").value="autogen";
+$("scope").textContent=N+" 道任务　·　"+data.concurrency+" 个并发工作流　·　2 核 CPU　·　禁用交换";
+$("platform").textContent=data.kernel+"　 ·　τ-bench 英文 Telecom　 ·　每档独立运行一次";
+const secs=t=>t==null?"—":(t/1000).toFixed(2)+" s";
+const pct=n=>(100*n/N).toFixed(N===50?0:1)+"%";
+const num=x=>x==null?"—":x.toFixed(2);
+const cell=(s,klass="")=>'<td class="'+klass+'">'+s+'</td>';
+const row=(n,s)=>'<tr class="'+(n==="agentos"?"ours":"")+'">'+s+'</tr>';
+function resetMemory(){
+  const keep=$("memory").value;
+  const list=distinct("mib").filter(m=>data.times[$("slots").value+"x"+m]);
+  $("memory").replaceChildren();options("memory",list,m=>m+" MiB");
+  $("memory").value=list.includes(+keep)?keep:list.includes(128)?128:Math.min(...list);
+  draw();
+}
+function curve(ours,theirs,base,deadline){
+  const X=t=>54+765*Math.log(1+t/200)/Math.log(151);
+  const Y=share=>203-181*share;
+  const ticks=[0,250,500,1000,2000,3000,5000,10000,20000,30000];
+  let plot='<g font-size="13" fill="#506573">';
+  for(const v of [0,.25,.5,.75,1]){
+    plot+='<path stroke="#dbe4e8" d="M54 '+Y(v)+'H819"/><text x="45" y="'+(Y(v)+4)+'" text-anchor="end">'+v*100+'%</text>';
+  }
+  for(const t of ticks){
+    const mark=deadline*1000===t;
+    plot+='<path stroke="'+(mark?"#bc592b":"#e6ebee")+'" stroke-dasharray="4 4" d="M'+X(t)+' 22V203"/>';
+    plot+='<text x="'+X(t)+'" y="225" text-anchor="middle" fill="'+(mark?"#aa421d":"#506573")+'">'+t/1000+'s</text>';
+  }
+  for(const [values,color] of [[theirs,"#486fa9"],[ours,"#08766b"]]){
+    let d="M54 203";
+    Object.values(values).sort((a,b)=>a-b).forEach((t,i)=>{d+="H"+X(Math.min(t,30000))+"V"+Y((i+1)/N);});
+    plot+='<path stroke="'+color+'" d="'+d+'H819" fill="none" stroke-width="2.8"/>';
+  }
+  $("legend").textContent=names[base];
+  $("curve").innerHTML=plot+"</g>";
+  const summary=v=>[1,3,5].map(t=>Object.values(v).filter(ms=>ms<=1000*t).length).join("、");
+  $("curvenote").textContent="1、3、5 秒内，AgentOS 分别交付 "+summary(ours)+" 题，"+names[base]+" 分别交付 "+summary(theirs)+" 题。横轴使用对数变换以显示短时差异，虚线标出当前时限。";
+}
+function draw(){
+  const s=+$("slots").value, m=+$("memory").value, t=+$("deadline").value;
+  const key="within_"+t+"s", selected=rows.filter(r=>r.slots===s&&r.mib===m);
+  const x=selected.find(r=>r.engine==="agentos"), byName=data.times[s+"x"+m];
+  const card=(a,b)=>'<div><small>'+a+'</small><b>'+b+'</b></div>';
+  $("headline").innerHTML=card("AgentOS · "+t+" 秒内交付",x[key]+' <span>/ '+N+'</span>')+
+    card("成功任务 P95",secs(x.p95_ms))+card("整组内存峰值",x.peak_mib.toFixed(1)+' <span>MiB</span>')+
+    card("累计让出次数",x.switches??"—");
+  $("timeLabel").textContent=t+" 秒内交付";
+  $("comparison").innerHTML=selected.map(r=>{
+    const bar='<span class="bar"><i style="width:'+100*r[key]/N+'%"></i></span>'+pct(r[key]);
+    const times=Object.values(byName[r.engine]);
+    return row(r.engine,cell(names[r.engine])+cell(r.correct+"/"+N)+cell(bar)+cell(num(r.throughput))+
+      cell(secs(r.p50_ms))+cell(secs(r.p95_ms))+cell(secs(times.length?Math.max(...times):null))+
+      cell(r.peak_mib.toFixed(1)+" MiB")+cell(status[r.status],r.status==="ok"?"":"bad"));
+  }).join("");
+  $("note").textContent="执行名额是同一时刻可运行工具的上限。时延包括进入并发窗口后的排队与执行。切换时限可查看相同测量在不同交付要求下的结果。";
+  const f=$("measure").value==="within"?key:$("measure").value;
+  const ms=distinct("mib").filter(v=>data.times[s+"x"+v]);
+  const all=rows.filter(r=>r.slots===s);
+  const rate=f===key||f==="correct";
+  const hi=rate?N:Math.max(...all.map(r=>r[f]||0),1);
+  $("heathead").innerHTML="<tr><th>执行方式</th>"+ms.map(v=>"<th>"+v+" MiB</th>").join("")+"</tr>";
+  $("heatbody").innerHTML=data.engines.map(n=>row(n,cell(names[n])+ms.map(v=>{
+    const r=all.find(a=>a.engine===n&&a.mib===v), val=r[f];
+    const txt=val==null?"—":rate?pct(val):f==="p95_ms"?secs(val):f==="peak_mib"?val.toFixed(1)+" MiB":num(val);
+    const col=r.status==="ok"?"rgba(17,132,117,"+(.03+.23*(val||0)/hi)+")":"#ffecdf";
+    return cell('<span class="heat" style="background:'+col+'">'+txt+(r.status==="ok"?"":" · "+status[r.status])+"</span>");
+  }).join(""))).join("");
+  const base=$("baseline").value; $("other").textContent=names[base];
+  curve(byName.agentos,byName[base],base,t);
+  let wins=0,total=0;
+  $("pairs").innerHTML=data.ids.map((id,i)=>{
+    const a=byName.agentos[id], b=byName[base][id];
+    if(a!=null&&b!=null){total++;wins+=a<b?1:0;}
+    return "<tr>"+cell(i+1)+cell(id)+cell(secs(a))+cell(secs(b))+'<td style="text-align:left">'+topic(id)+"</td></tr>";
+  }).join("");
+  $("pairnote").textContent="双方均正确交付 "+total+" 题，其中 AgentOS 更快 "+wins+" 题。不同框架的队列推进速度会改变每题遇到的排队条件。";
+}
+$("slots").onchange=resetMemory;
+for(const id of ["memory","deadline","measure","baseline"]) $(id).onchange=draw;
+resetMemory();
+</script>
+</html>

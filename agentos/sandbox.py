@@ -95,4 +95,18 @@ def run_sandbox(workspace, args, *, enabled):
 def sandbox(request, _chunks):
     args = request["args"]
     result = run_sandbox(args["workspace"], args, enabled=request["sandbox_enabled"])
+    if args.get("check") and result.get("returncode", 0):
+        raise ValueError(f"command exited with code {result['returncode']}: {result['output'][-1400:]}")
     return {"result": result}
+
+
+def tool(request, chunks):
+    """Execute an application-defined JSON tool without importing user code."""
+    args = request["args"]
+    payload = {"input": args.get("input"), "dependencies": request["dependencies"],
+               "context": [block.decode("utf-8") for block in chunks]}
+    result = run_sandbox(args["workspace"], {"action": "tool", "argv": args["argv"], "payload": payload},
+                         enabled=request["sandbox_enabled"])
+    if "emit" in request:
+        request["emit"]("progress", {"kind": "tool", "sandbox_ms": result["sandbox_ms"]})
+    return {"result": result["value"]}

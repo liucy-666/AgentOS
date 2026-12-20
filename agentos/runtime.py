@@ -12,18 +12,20 @@ import sys
 import time
 
 from .context import ContextStore, MAX_BLOCKS, receive_packet, send_packet
-from .mailbox import Mailboxes, channel_members
+from .mailbox import Mailboxes, channel_members, receive_timeout
 from .model import MODEL_OPERATIONS, task_goal
 from .resources import Cgroups, pressure
 from .workload import OPERATIONS
 
 
 TERMINAL = {"SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED"}
+PEER_WAIT_POLICIES = ("block", "always", "on-demand")
 TRANSITIONS = {
     "WAITING": {"READY", "SKIPPED", "SUSPENDED", "CANCELLED"},
-    "READY": {"RUNNING", "SUSPENDED", "CANCELLED"},
-    "RUNNING": {"READY", "SUCCEEDED", "FAILED", "SUSPENDED", "CANCELLED"},
-    "SUSPENDED": {"WAITING", "READY", "RUNNING", "FAILED", "CANCELLED"},
+    "READY": {"READY", "RUNNING", "FAILED", "SUSPENDED", "CANCELLED"},
+    "RUNNING": {"READY", "WAITING_MESSAGE", "SUCCEEDED", "FAILED", "SUSPENDED", "CANCELLED"},
+    "WAITING_MESSAGE": {"READY", "FAILED", "SUSPENDED", "CANCELLED"},
+    "SUSPENDED": {"WAITING", "WAITING_MESSAGE", "READY", "RUNNING", "FAILED", "CANCELLED"},
 }
 
 
@@ -99,7 +101,27 @@ def task(raw):
         or not 0 <= bounds[0] <= bounds[1] for key, bounds in spec.context_windows.items()
     ):
         raise ValueError(f"{spec.id}: context_windows requires block-index keys and [start, end] byte ranges")
-    if spec.op in MODEL_OPERATIONS:
+    if spec.op == "peer_exchange":
+        steps = spec.args.get("steps")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
+            raise ValueError(f"{spec.id}: peer_exchange expects 1 to 32 steps")
+        for step in steps:
+            if not isinstance(step, dict) or step.get("action") not in ("tool", "sandbox", "send", "recv"):
+                raise ValueError(f"{spec.id}: unknown peer step")
+            if step["action"] == "tool":
+                task({"id": spec.id, "op": "tool", "args": step.get("args")})
+            if step["action"] == "recv":
+                receive_timeout(step.get("timeout", 2))
+    if spec.op == "tool":
+        argv = spec.args.get("argv")
+        workspace = spec.args.get("workspace")
+        if not isinstance(workspace, str) or not Path(workspace).is_absolute():
+            raise ValueError(f"{spec.id}: tool requires an absolute workspace directory")
+        if (not isinstance(argv, list) or not argv or not argv[0]
+                or any(not isinstance(part, str) or "\0" in part for part in argv)):
+            raise ValueError(f"{spec.id}: tool requires argv as a nonempty list of strings")
+        spec = replace(spec, resource="tool")
+    elif spec.op in MODEL_OPERATIONS:
         task_goal(spec.args)
         if spec.op == "delegate" and len(spec.id) > 100 - len(".summary"):
             raise ValueError(f"{spec.id}: delegate id is too long for child task names")
@@ -182,7 +204,16 @@ def validate_workflow(workflow, memory_mib):
     specs = validate_batch(workflow["tasks"], memory_mib)
     for spec in specs:
         context_layout(spec, lengths)
-    channel_members(workflow.get("channels", []), {spec.id for spec in specs})
+    members = channel_members(workflow.get("channels", []), {spec.id for spec in specs})
+    for spec in specs:
+        if spec.op != "peer_exchange":
+            continue
+        for step in spec.args["steps"]:
+            if step["action"] == "recv" and "from" in step:
+                source = step["from"]
+                if (not isinstance(source, str) or source == spec.id or not isinstance(step.get("channel"), str)
+                        or not {source, spec.id} <= members.get(step["channel"], set())):
+                    raise ValueError(f"{spec.id}: receive source must be another channel member")
 
 
 @dataclass
@@ -194,6 +225,7 @@ class Agent:
     pid: int | None = None
     attempts: int = 0
     ready_at: float = 0.0
+    started_at: float | None = None
     result: object = None
     error: str | None = None
     cgroup: Path | None = None
@@ -204,6 +236,8 @@ class Agent:
     recoveries: int = 0
     reprioritized: bool = False
     model_backend: str | None = None
+    peer_progress: dict | None = None
+    peer_cursor: dict | None = None
 
 
 class WorkerFailure(Exception):
@@ -247,7 +281,7 @@ class Capacity:
 class Runtime:
     def __init__(self, journal, *, workers, memory_mib, model_slots, policy, compress,
                  cgroup_root=None, pressure_threshold=10.0, capacity=None, checkpoint=None, backends=None,
-                 token_budget=None, used_tokens=0):
+                 token_budget=None, used_tokens=0, yield_on_receive=False, peer_wait=None):
         self.journal = journal
         self.workers = workers
         self.memory_mib = memory_mib
@@ -257,6 +291,9 @@ class Runtime:
         self.cgroups = Cgroups(cgroup_root)
         self.store = ContextStore(compress=compress)
         self.mailboxes = Mailboxes([], ())
+        self.peer_wait = peer_wait if peer_wait is not None else ("always" if yield_on_receive else "block")
+        if self.peer_wait not in PEER_WAIT_POLICIES:
+            raise ValueError("unknown peer wait policy")
         self.agents = {}
         self.ready = deque()
         self.active = {}
@@ -293,12 +330,44 @@ class Runtime:
             blocks[index] = self.store.window(blocks[index], start, end)
         return tuple(blocks)
 
-    def snapshot(self):
-        return [dict(spec=asdict(agent.task), parent=agent.parent, state=agent.state,
+    def snapshot(self, *, durable=False):
+        rows = [dict(spec=asdict(agent.task), parent=agent.parent, state=agent.state,
                      attempts=agent.attempts, result=agent.result, error=agent.error,
                      suspended_from=agent.suspended_from, cancel_requested=agent.cancel_requested,
                      recoveries=agent.recoveries, reprioritized=agent.reprioritized)
                 for agent in self.agents.values()]
+        if durable:
+            for agent, row in zip(self.agents.values(), rows):
+                if agent.task.op == "peer_exchange" and agent.state not in TERMINAL:
+                    row["ipc"] = self.peer_checkpoint(agent)
+        return rows
+
+    def peer_checkpoint(self, agent):
+        # Absolute deadlines survive a reboot. Waiting for a restart consumes
+        # the remaining time, just like waiting for a free Worker.
+        offset = time.time() - time.monotonic()
+        record = {"cursor": agent.peer_cursor, "inbox": self.mailboxes.snapshot(agent.task.id)}
+        if agent.started_at is not None:
+            record["expires"] = self.attempt_deadline(agent) + offset
+        progress = agent.peer_progress
+        if progress and "deadline" in progress and agent.state != "RUNNING":
+            record["parked"] = {key: progress[key] for key in ("channel", "sender")}
+            record["parked"]["expires"] = progress["deadline"] + offset
+        return record
+
+    def restore_peer(self, agent, record):
+        self.mailboxes.restore(agent.task.id, record["inbox"])
+        agent.peer_cursor = record["cursor"]
+        if "expires" not in record:
+            return
+        offset = time.monotonic() - time.time()
+        agent.started_at = record["expires"] + offset - agent.task.timeout
+        agent.peer_progress = dict(agent.peer_cursor or {"step": 0, "received": [], "tool_result": None})
+        if parked := record.get("parked"):
+            agent.peer_progress.update(channel=parked["channel"], sender=parked["sender"],
+                                       deadline=parked["expires"] + offset)
+        self.journal.emit("peer_restored", id=agent.task.id, step=agent.peer_progress["step"],
+                          unread=len(record["inbox"]))
 
     def restore(self, snapshot, common):
         for row in snapshot:
@@ -306,11 +375,17 @@ class Runtime:
             parent = row["parent"]
             inherited = self.agents[parent].context if parent else common
             self.agents[spec.id] = Agent(spec, parent, self.context_for(spec, inherited), **{
-                key: value for key, value in row.items() if key not in ("spec", "parent")
+                key: value for key, value in row.items() if key not in ("spec", "parent", "ipc")
             })
-        for agent in self.agents.values():
+        for row, agent in zip(snapshot, self.agents.values()):
+            if "ipc" in row:
+                self.restore_peer(agent, row["ipc"])
             if agent.cancel_requested and agent.state not in TERMINAL:
                 self.transition(agent, "CANCELLED", error="cancelled before restart")
+            elif ("ipc" not in row and agent.task.op == "peer_exchange" and agent.attempts
+                  and agent.state in {"RUNNING", "WAITING_MESSAGE", "READY", "SUSPENDED"}):
+                agent.error = "peer exchange interrupted by daemon restart"
+                self.transition(agent, "FAILED", error=agent.error)
             elif agent.state == "RUNNING":
                 if agent.recoveries <= agent.task.retries:
                     agent.recoveries += 1
@@ -327,7 +402,7 @@ class Runtime:
 
     def save(self):
         if self.checkpoint is not None:
-            self.checkpoint(self.snapshot())
+            self.checkpoint(self.snapshot(durable=True))
 
     def cancel_unfinished(self, reason):
         for agent in self.agents.values():
@@ -354,9 +429,31 @@ class Runtime:
             self.ready.append(agent.task.id)
         if state in TERMINAL:
             agent.context = ()
+            agent.peer_progress = None
+            agent.peer_cursor = None
             self.mailboxes.discard(agent.task.id)
         self.journal.emit("state", id=agent.task.id, previous=previous, state=state,
                           attempt=agent.attempts, **details)
+
+    def wake_peer_waiters(self):
+        now = time.monotonic()
+        next_message_deadline = None
+        for agent in self.agents.values():
+            progress = agent.peer_progress
+            if not progress or agent.state not in ("WAITING_MESSAGE", "READY"):
+                continue
+            if self.attempt_deadline(agent) <= now:
+                self.fail_attempt(agent, f"worker timed out after {agent.task.timeout}s")
+            elif agent.state == "WAITING_MESSAGE":
+                if progress["deadline"] <= now:
+                    self.fail_attempt(agent, "peer receive timed out")
+                elif self.mailboxes.matching_index(progress["channel"], agent.task.id, progress["sender"]) is not None:
+                    self.transition(agent, "READY", channel=progress["channel"], step=progress["step"])
+                else:
+                    deadline = min(progress["deadline"], self.attempt_deadline(agent))
+                    if next_message_deadline is None or deadline < next_message_deadline:
+                        next_message_deadline = deadline
+        return next_message_deadline
 
     def wake(self):
         changed = True
@@ -399,34 +496,59 @@ class Runtime:
                         leaves.append(parent)
         return depths
 
-    def choose(self):
-        if not self.ready or len(self.active) >= self.workers:
-            return None
+    def observed_pressure(self):
         psi_enabled = self.policy == "aware" and self.pressure_threshold is not None
         psi = pressure() if psi_enabled else {}
         if psi_enabled and self.cgroups.root:
             for kind, value in pressure(self.cgroups.root).items():
                 psi[kind] = max(psi.get(kind, 0), value)
-        if self.capacity.active and "memory" in psi and psi["memory"] >= self.pressure_threshold:
-            return None
-        active = [self.agents[key].task for key in self.active]
-        reserved = sum(spec.memory_mib for spec in active)
-        model_count = sum(spec.resource == "model" for spec in active)
-        candidates = [self.agents[key] for key in self.ready
-                      if self.agents[key].task.memory_mib + reserved <= self.memory_mib
-                      and self.capacity.admits(self.agents[key].task)
-                      and (self.agents[key].task.resource != "model" or model_count < self.model_slots)]
-        tool_count = sum(spec.resource == "tool" for spec in self.capacity.active.values())
+        return psi
+
+    def admission(self, psi, *, excluding=None):
+        local = Capacity(self.workers, self.memory_mib, self.model_slots, {
+            id(self.agents[key]): self.agents[key].task for key in self.active if key != excluding
+        })
+        shared = self.capacity
+        if excluding is not None:
+            excluded = id(self.agents[excluding])
+            shared = replace(shared, active={key: task for key, task in shared.active.items() if key != excluded})
+        memory_stalled = shared.active and "memory" in psi and psi["memory"] >= self.pressure_threshold
+        tool_count = sum(spec.resource == "tool" for spec in shared.active.values())
         tool_pressure = [psi[kind] for kind in ("cpu", "io") if kind in psi]
-        if tool_pressure and max(tool_pressure) >= self.pressure_threshold:
-            tool_limit = max(1, self.capacity.workers // 2)
-            if tool_count >= tool_limit:
-                candidates = [agent for agent in candidates if agent.task.resource == "model"]
-        if self.backends:
-            candidates = [agent for agent in candidates if agent.task.resource != "model"
-                          or self.backends.available()]
+        tool_stalled = (tool_pressure and max(tool_pressure) >= self.pressure_threshold
+                        and tool_count >= max(1, shared.workers // 2))
+
+        def admits(spec):
+            return (not memory_stalled and (spec.resource == "model" or not tool_stalled)
+                    and local.admits(spec) and shared.admits(spec)
+                    and (spec.resource != "model" or not self.backends or self.backends.available()))
+
+        return local, admits
+
+    def sender_is_blocked(self, receiver, sender):
+        producer = self.agents[sender]
+        if producer.state != "READY":
+            return False
+        psi = self.observed_pressure()
+        _, admits = self.admission(psi)
+        if admits(producer.task):
+            return False
+        _, admits_without_receiver = self.admission(psi, excluding=receiver)
+        return admits_without_receiver(producer.task)
+
+    def choose(self):
+        if not self.ready or len(self.active) >= self.workers:
+            return None
+        psi = self.observed_pressure()
+        local, admits = self.admission(psi)
+        candidates = [self.agents[key] for key in self.ready if admits(self.agents[key].task)]
         if not candidates:
             return None
+        if self.peer_wait == "on-demand":
+            senders = {agent.peer_progress.get("sender") for agent in self.agents.values()
+                       if agent.state == "WAITING_MESSAGE" and agent.peer_progress}
+            unblocking = [agent for agent in candidates if agent.task.id in senders]
+            candidates = unblocking or candidates
         now = time.monotonic()
         depths = self.critical_depths() if self.policy == "aware" else {}
 
@@ -446,9 +568,12 @@ class Runtime:
         else:
             chosen = max(candidates, key=rank)
         self.last_context = set(block.fd for block in chosen.context)
+        reserved = sum(spec.memory_mib for spec in local.active.values())
+        model_count = sum(spec.resource == "model" for spec in local.active.values())
         self.journal.emit("dispatch", id=chosen.task.id, policy=self.policy,
                           queue_ms=round((now - chosen.ready_at) * 1000, 3),
-                          active=len(active), reserved_mib=reserved + chosen.task.memory_mib,
+                          active=len(local.active), reserved_mib=reserved + chosen.task.memory_mib,
+                          resuming=chosen.peer_progress is not None,
                           model_slots_used=model_count + (chosen.task.resource == "model"),
                           pressure_avg10=psi)
         return chosen
@@ -468,13 +593,16 @@ class Runtime:
             try:
                 while True:
                     self.changed.clear()
+                    message_deadline = self.wake_peer_waiters()
                     self.wake()
                     alive = [a.context for a in self.agents.values() if a.state not in TERMINAL]
                     self.store.collect(alive)
                     self.last_context.intersection_update(block.fd for ctx in alive for block in ctx)
                     while (agent := self.choose()) is not None:
-                        agent.attempts += 1
-                        agent.suspended_seconds = 0
+                        if agent.peer_progress is None:
+                            agent.attempts += 1
+                            agent.started_at = time.monotonic() if agent.task.op == "peer_exchange" else None
+                            agent.suspended_seconds = 0
                         self.transition(agent, "RUNNING")
                         self.capacity.active[id(agent)] = agent.task
                         if self.backends and agent.task.resource == "model":
@@ -485,12 +613,17 @@ class Runtime:
                     if not self.active:
                         if not any(a.state not in TERMINAL for a in self.agents.values()):
                             break
-                        if not self.ready and not any(a.state == "SUSPENDED" for a in self.agents.values()):
+                        if not self.ready and not any(a.state in ("SUSPENDED", "WAITING_MESSAGE")
+                                                      for a in self.agents.values()):
                             raise RuntimeError("no progress with unfinished tasks")
                     self.save()
+                    timeout = 0.1 if self.ready else None
+                    if message_deadline is not None:
+                        remaining = max(0, message_deadline - time.monotonic())
+                        timeout = remaining if timeout is None else min(timeout, remaining)
                     wakeup = asyncio.create_task(self.changed.wait())
                     try:
-                        await asyncio.wait([*self.active.values(), wakeup], timeout=0.1 if self.ready else None,
+                        await asyncio.wait([*self.active.values(), wakeup], timeout=timeout,
                                            return_when=asyncio.FIRST_COMPLETED)
                     finally:
                         wakeup.cancel()
@@ -529,16 +662,32 @@ class Runtime:
             return
         try:
             reply = future.result()
+            if progress := reply.get("peer_wait"):
+                agent.peer_progress = progress
+                if agent.state == "SUSPENDED":
+                    agent.suspended_from = "WAITING_MESSAGE"
+                    self.journal.emit("peer_parked", id=agent.task.id, channel=progress["channel"],
+                                      step=progress["step"], attempt=agent.attempts)
+                else:
+                    self.transition(agent, "WAITING_MESSAGE", channel=progress["channel"], step=progress["step"])
+                return
             if reply.get("spawn"):
                 self.register(reply["spawn"], parent=agent)
             agent.result = reply.get("result")
         except (WorkerFailure, OSError, asyncio.TimeoutError, ValueError) as error:
-            agent.error = str(error) or type(error).__name__
-            state = "READY" if agent.attempts <= agent.task.retries else "FAILED"
-            self.transition(agent, state, error=agent.error)
+            self.fail_attempt(agent, str(error) or type(error).__name__)
         else:
             agent.error = None
             self.transition(agent, "SUCCEEDED", result=agent.result)
+
+    def fail_attempt(self, agent, error):
+        agent.peer_progress = None
+        agent.started_at = None
+        if agent.peer_cursor:
+            agent.peer_cursor.pop("receive_until", None)
+        agent.error = error
+        state = "READY" if agent.attempts <= agent.task.retries else "FAILED"
+        self.transition(agent, state, error=error)
 
     def signal_worker(self, agent, sig):
         if agent.pid is not None:
@@ -574,8 +723,8 @@ class Runtime:
                     self.freeze_worker(agent, False)
                 else:
                     target = "READY"
-                if agent.suspended_at is not None:
-                    agent.suspended_seconds += time.monotonic() - agent.suspended_at
+            if agent.suspended_at is not None:
+                agent.suspended_seconds += time.monotonic() - agent.suspended_at
             agent.suspended_at = agent.suspended_from = None
             self.transition(agent, target)
         elif operation == "reprioritize":
@@ -607,9 +756,14 @@ class Runtime:
         self.changed.set()
         return agent.state
 
+    @staticmethod
+    def attempt_deadline(agent):
+        return agent.started_at + agent.task.timeout + agent.suspended_seconds
+
     async def wait_for_reply(self, agent, channel, cgroup):
         reader = asyncio.create_task(self.read_worker(agent, channel, cgroup))
-        started = time.monotonic()
+        if agent.started_at is None:
+            agent.started_at = time.monotonic()
         try:
             while True:
                 if agent.state == "SUSPENDED" and not agent.cancel_requested:
@@ -617,7 +771,7 @@ class Runtime:
                     continue
                 if reader.done():
                     return reader.result()
-                remaining = agent.task.timeout - (time.monotonic() - started - agent.suspended_seconds)
+                remaining = self.attempt_deadline(agent) - time.monotonic()
                 if remaining <= 0:
                     raise asyncio.TimeoutError
                 await asyncio.wait([reader], timeout=min(0.05, remaining))
@@ -655,16 +809,20 @@ class Runtime:
             if agent.state == "SUSPENDED":
                 self.freeze_worker(agent, True)
                 agent.suspended_at = time.monotonic()
+            payload = {
+                "args": spec.args,
+                "dependencies": {dep: self.agents[dep].result for dep in spec.deps},
+            }
+            if cursor := agent.peer_progress or agent.peer_cursor:
+                payload["peer_progress"] = {key: cursor[key] for key in ("step", "received", "tool_result")}
             receive.settimeout(0.5)
             send_packet(receive, {
                 "id": spec.id, "op": spec.op, "attempt": agent.attempts,
                 "cpu_seconds": spec.cpu_seconds, "cpu_percent": spec.cpu_percent,
                 "memory_mib": spec.memory_mib, "timeout": spec.timeout, "retries": spec.retries,
                 "sandbox_enabled": cgroup is not None and (cgroup / "pids.max").exists(),
-            }, {
-                "args": spec.args,
-                "dependencies": {dep: self.agents[dep].result for dep in spec.deps},
-            }, blocks=agent.context)
+                "durable_peer": self.checkpoint is not None,
+            }, payload, blocks=agent.context)
             receive.setblocking(False)
             reply = await self.wait_for_reply(agent, receive, cgroup)
             code = await asyncio.wait_for(process.wait(), 1)
@@ -759,22 +917,71 @@ class Runtime:
                 raise ValueError("peer request must be an object")
             name = payload.get("channel")
             action = payload.get("action")
+            cursor = None
+            if self.checkpoint is not None and agent.task.op == "peer_exchange":
+                if agent.peer_cursor is None:
+                    agent.peer_cursor = {"step": 0, "received": [], "tool_result": None}
+                cursor = agent.peer_cursor
+                if payload.get("step") != cursor["step"]:
+                    raise ValueError("peer cursor does not match the running step")
+                if action == "checkpoint":
+                    cursor.update(step=cursor["step"] + 1, tool_result=payload["tool_result"])
+                    self.journal.emit("peer_checkpoint", id=sender, step=cursor["step"])
+                    self.save()
+                    send_packet(channel, {"type": "peer_reply"}, {"saved": True})
+                    return
             if action == "send":
                 target = payload.get("to")
                 self.mailboxes.authorize(name, sender)
                 if not isinstance(target, str) or target not in self.agents or self.agents[target].state in TERMINAL:
                     raise ValueError("peer recipient is unavailable")
                 size = self.mailboxes.send(name, sender, target, payload["value"])
+                self.changed.set()
                 result = {"queued": True}
                 origin = sender
             elif action == "recv":
-                result, size = await self.mailboxes.receive(name, sender, payload.get("timeout", 2))
+                timeout = receive_timeout(payload.get("timeout", 2))
+                policy = self.peer_wait if agent.task.op == "peer_exchange" else "block"
+                producer = payload.get("source")
+                if policy == "on-demand" and producer is None:
+                    producer = self.mailboxes.only_sender(name, sender)
+                yield_when = None
+                if producer and policy == "on-demand":
+                    yield_when = lambda: self.sender_is_blocked(sender, producer)
+                started = time.monotonic()
+                deadline = started + timeout
+                if cursor is not None:
+                    if "receive_until" not in cursor:
+                        cursor["receive_until"] = time.time() + timeout
+                        self.journal.emit("peer_wait_start", id=sender, channel=name, step=cursor["step"])
+                        self.save()
+                    deadline = started + (cursor["receive_until"] - time.time())
+                received = await self.mailboxes.receive(name, sender, timeout, wait=policy != "always",
+                                                       yield_when=yield_when, deadline=deadline, source=producer)
+                if received is None:
+                    self.journal.emit("peer_yield", id=sender, attempt=agent.attempts,
+                                      channel=name, sender=producer, policy=policy)
+                    send_packet(channel, {"type": "peer_reply"},
+                                {"wait": {"channel": name, "deadline": deadline, "sender": producer}})
+                    return
+                result, size = received
                 origin, target = result["sender"], sender
+                if cursor is not None:
+                    step = agent.task.args["steps"][cursor["step"]]
+                    if "expect" in step and step["expect"] != result:
+                        raise ValueError("unexpected message from peer")
+                    cursor["received"].append(result)
+                    cursor.pop("receive_until", None)
+                    agent.peer_progress = None
             else:
                 raise ValueError("unknown peer operation")
         except (ValueError, KeyError) as error:
             send_packet(channel, {"type": "peer_reply", "error": str(error)})
             return
+        if cursor is not None:
+            # Cursor and mailbox changes share the SQLite transaction. A Worker
+            # may advance only after this checkpoint has been committed.
+            cursor["step"] += 1
         self.journal.emit(f"peer_{action}", id=sender, attempt=agent.attempts, channel=name,
                           sender=origin, recipient=target, bytes=size)
         self.save()

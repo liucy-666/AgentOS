@@ -1,0 +1,15 @@
+{
+  "channels": [{"name": "release", "members": ["lead", "tester", "reviewer"]}],
+  "tasks": [
+    {"id": "tester", "op": "peer_exchange", "args": {"steps": [
+      {"action": "send", "channel": "release", "to": "lead", "value": {"tests": "received"}}
+    ]}},
+    {"id": "lead", "op": "peer_exchange", "args": {"steps": [
+      {"action": "recv", "channel": "release", "from": "reviewer"},
+      {"action": "recv", "channel": "release", "from": "tester"}
+    ]}},
+    {"id": "reviewer", "op": "peer_exchange", "args": {"steps": [
+      {"action": "send", "channel": "release", "to": "lead", "value": {"review": "received"}}
+    ]}}
+  ]
+}

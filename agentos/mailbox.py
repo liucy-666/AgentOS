@@ -1,6 +1,7 @@
 """Bounded, workflow-local messaging between workers."""
 
 import asyncio
+from collections import deque
 
 from .context import json_bytes
 
@@ -8,6 +9,12 @@ from .context import json_bytes
 MAX_MESSAGE = 32 * 1024
 MAX_INBOX = 8
 MAX_PENDING = 64
+
+
+def receive_timeout(value):
+    if type(value) not in (int, float) or not 0.05 <= value <= 600:
+        raise ValueError("peer receive timeout must be in [0.05, 600] seconds")
+    return value
 
 
 def channel_members(channels, task_ids):
@@ -31,8 +38,9 @@ def channel_members(channels, task_ids):
 class Mailboxes:
     def __init__(self, channels, task_ids):
         self.members = channel_members(channels, task_ids)
-        self.inboxes = {(name, member): asyncio.Queue(MAX_INBOX)
+        self.inboxes = {(name, member): deque()
                         for name, members in self.members.items() for member in members}
+        self.arrived = {key: asyncio.Event() for key in self.inboxes}
         self.pending = 0
 
     def authorize(self, name, member):
@@ -48,32 +56,67 @@ class Mailboxes:
         if size > MAX_MESSAGE:
             raise ValueError("peer message exceeds 32 KiB")
         inbox = self.inboxes[name, target]
-        if inbox.full() or self.pending >= MAX_PENDING:
+        if len(inbox) >= MAX_INBOX or self.pending >= MAX_PENDING:
             raise ValueError("peer mailbox is full")
-        inbox.put_nowait(({"sender": sender, "value": value}, size))
+        inbox.append(({"sender": sender, "value": value}, size))
         self.pending += 1
+        self.arrived[name, target].set()
         return size
 
-    async def receive(self, name, member, timeout):
+    def only_sender(self, name, member):
         self.authorize(name, member)
-        if type(timeout) not in (int, float) or not 0.05 <= timeout <= 5:
-            raise ValueError("peer receive timeout must be in [0.05, 5] seconds")
+        peers = self.members[name] - {member}
+        return next(iter(peers)) if len(peers) == 1 else None
 
-        async def dequeue():
-            message = await self.inboxes[name, member].get()
-            self.pending -= 1
-            return message
+    def matching_index(self, name, member, source=None):
+        self.authorize(name, member)
+        if source is not None:
+            if not isinstance(source, str) or source == member:
+                raise ValueError("receive source must be another channel member")
+            self.authorize(name, source)
+        return next((i for i, (message, _) in enumerate(self.inboxes[name, member])
+                     if source is None or message["sender"] == source), None)
 
-        try:
-            return await asyncio.wait_for(dequeue(), timeout)
-        except asyncio.TimeoutError as error:
-            raise ValueError("peer receive timed out") from error
+    def snapshot(self, target):
+        return [{"channel": name, **message} for (name, member), items in self.inboxes.items()
+                if member == target for message, _ in items]
+
+    def restore(self, target, messages):
+        for message in messages:
+            self.send(message["channel"], message["sender"], target, message["value"])
+
+    async def receive(self, name, member, timeout, *, wait=True, yield_when=None, deadline=None, source=None):
+        self.authorize(name, member)
+        receive_timeout(timeout)
+        inbox = self.inboxes[name, member]
+        arrived = self.arrived[name, member]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout if deadline is None else deadline
+        while (index := self.matching_index(name, member, source)) is None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise ValueError("peer receive timed out")
+            if not wait or (yield_when and yield_when()):
+                return None
+            # Each target has a single consumer. An unmatched queued message
+            # must not keep the event set while awaiting another producer.
+            arrived.clear()
+            try:
+                await asyncio.wait_for(arrived.wait(), min(0.025, remaining) if yield_when else remaining)
+            except asyncio.TimeoutError:
+                pass
+        message = inbox[index]
+        del inbox[index]
+        self.pending -= 1
+        if not inbox:
+            arrived.clear()
+        return message
 
     def discard(self, member):
         for name, members in self.members.items():
             if member not in members:
                 continue
             inbox = self.inboxes[name, member]
-            while not inbox.empty():
-                inbox.get_nowait()
-                self.pending -= 1
+            self.pending -= len(inbox)
+            inbox.clear()
+            self.arrived[name, member].clear()

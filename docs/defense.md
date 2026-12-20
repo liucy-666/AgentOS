@@ -1,14 +1,23 @@
 # AgentOS 答辩提要
 
-AgentOS 把多智能体工作流映射到独立的 Linux Worker。守护进程管理依赖图、进程生命周期、CPU 与内存预算和通信。演示从在线提交开始，观众可以在任务运行时查看 Agent 状态、消息进度和资源限额。
+一个 Worker 能否完成需要回执的双向协作？执行方如果占着唯一的 Worker 等待，已经就绪的审核方就无法启动。AgentOS 结合消息接收方、候选发送方和资源预算，判断让出当前 Worker 能否让发送方启动。需要时保存进度并回收进程，资源充足时保留原进程等待。
+
+在原生 openEuler 上重放 115 条公开零售轨迹，单 Worker 的阻塞组交付 0 份，按需让出交付 115 份。双 Worker 下，相对每次让出，按需让出的成功 P95 从 403.2 ms 降至 284.9 ms。单 Worker 下两种让出策略都能完成，每次让出的 P95 更低。该实验衡量固定模型决策下的交付能力。[实测报告](retail-report.html) · [基线边界与复跑命令](baselines.md)
 
 ## 现场演示
 
 | 顺序 | 操作 | 让评委观察 |
 | --- | --- | --- |
-| 1 | 启动守护进程，提交 [同级评审演示](../examples/peer_review.json) | `watch` 中 Coder 与 Reviewer 双向交换方案、评审意见和例子。两者在另一方进入终态前就能收到消息。 |
-| 2 | 展示真实仓库的 [修复事件](../ccfa-workfiles/checks/repair-online.klh689/events.jsonl) 与 [补丁](../ccfa-workfiles/checks/repair-online.klh689/repair.patch) | Agent 并行检索与运行测试，在隔离副本中复验模型给出的修复。817 项测试中 816 项通过、1 项跳过。 |
-| 3 | 打开 [调度图](figures/scheduling.png) 与 [压力图](figures/psi.png) | 2 Worker 下关键路径优先降低了总耗时，4 Worker 下直接启动子进程仍然最快。高 PSI 限流压低了并发，也增加了尾延迟。 |
+| 1 | 执行下面的三人协作工作流 | 测试员的消息先到，组长指定先读评审员的回复。组长让出唯一的 Worker，随后按指定顺序收信。 |
+| 2 | 打开离线报告，切换 1 和 2 个 Worker | 比较交付、启动次数及切换耗时，再选一个任务编号核对逐题数据。 |
+| 3 | 用 `agentctl check` 检查原版和注入回归的 more-itertools | 原版 816 通过、1 跳过，带回归的副本出现 37 个失败和 3 个错误。可接着展示[模型修复流程](verification.md)。 |
+| 4 | 打开 [调度图](figures/scheduling.png) 与 [压力图](figures/psi.png) | 2 Worker 下关键路径优先降低了总耗时，4 Worker 下直接启动子进程仍然最快。高 PSI 限流压低了并发，也增加了尾延迟。 |
+
+```bash
+agentos run examples/team_review.json --live --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
+```
+
+如果评委问是否超过了已有框架，先说明各层的职责。两批双并发零售重放中，AgentOS 的吞吐高于接入的 AIOS 单工具队列，低于直接执行、LangGraph、AutoGen Core 和 CrewAI Flow。直接执行与这些框架也都能完成两阶段任务。上面的 0/115 来自 AgentOS 自身阻塞模式的双向回执实验。
 
 ## 性能结论
 

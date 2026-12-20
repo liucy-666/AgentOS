@@ -1,0 +1,88 @@
+# AgentOS 0.3.0 用户指南
+
+面向一台 Linux 主机上的一个用户。AgentOS 管理工作流、进程、预算和消息，底层仍由 Linux 内核管理 CPU、内存和命名空间。它没有多租户认证、跨主机调度或共享公网接口。请让本地控制套接字和状态库只对本人可读写。
+
+## 一次性运行
+
+在 Linux 仓库根目录安装。Windows 可以先进入 Ubuntu WSL。虚拟环境与 SQLite 状态目录放在支持 Unix 权限的 Linux 文件系统。仓库和实测产物可以留在挂载盘上。
+
+```bash
+python3 -m venv "$HOME/.venvs/agentos"
+source "$HOME/.venvs/agentos/bin/activate"
+python -m pip install .
+agentos doctor
+agentos run examples/team_review.json --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
+```
+
+安装已有 wheel 时可将 `pip install .` 换成 `pip install /path/to/agentos_runtime-0.3.0-py3-none-any.whl`。运行包只依赖 Python 标准库和 Linux 系统接口。第三方框架仅用于对照实验。
+
+预期三个任务均为 `SUCCEEDED`，`lead` 先收到 `reviewer`，再读取之前到达的 `tester` 消息。加 `--live` 看状态转换，加 `--events` 指定一个新文件保存事件。一次性运行退出后没有常驻服务。
+
+## 常驻服务
+
+不执行外部程序时可以直接在终端运行 `agentosd --workers 1`。运行自定义工具或检查仓库需要 bubblewrap、可用的用户命名空间和可写的 cgroup v2 委派。临时服务可在有创建 systemd scope 权限的终端启动。
+
+```bash
+bash scripts/with-cgroup.sh "$HOME/.venvs/agentos/bin/agentosd" --workers 2 --memory-mib 512
+```
+
+已有专属委派子树时可运行 `agentosd --cgroup-root /path/to/delegated`，要求 `cgroup.subtree_control` 已启用 `cpu memory pids`。不要传入共享的 cgroup 根目录。准备好后在第二个终端激活同一个环境并使用同一用户。
+
+```bash
+source "$HOME/.venvs/agentos/bin/activate"
+agentctl status
+agentctl top --once
+agentctl run examples/team_review.json --workers 1 --peer-wait on-demand --policy fifo
+```
+
+`status` 显示模型名、资源预留和 `sandbox_configured`。后者检查命令和控制器配置，实际执行仍可能受主机命名空间策略限制。`top` 在交互终端每秒刷新工作流与各状态的任务数。`reserved_mib` 是调度预算之和，不能当进程物理内存用量。守护进程的 `--memory-mib` 控制准入，每个受管 Worker 另有 `memory.max`。需要整组硬上限时，应在上级服务或 scope 设置 `MemoryMax` 等资源控制。
+
+要让 systemd 用户管理器在登录后启动服务，可在激活安装环境后执行 `bash scripts/install-user-service.sh`。如已获得三个控制器的用户委派，可以用 `bash scripts/install-user-service.sh --sandbox`。二选一即可。脚本写入用户配置下的 `systemd/user/agentos.service`，遇到已有文件会停止。用 `systemctl --user status agentos.service` 检查，用 `journalctl --user -u agentos.service` 查错，用 `systemctl --user disable --now agentos.service` 停用。前台实例和 systemd 实例不要同时使用同一个数据库或套接字。
+
+## 查看、等待与取消
+
+```bash
+agentctl validate examples/peer_review.json --workers 1 --peer-wait on-demand
+id=$(agentctl submit examples/peer_review.json --request-id review-001 --id-only --workers 1 --peer-wait on-demand)
+agentctl watch "$id"
+agentctl ps "$id"
+agentctl inspect "$id" coder
+agentctl wait "$id" --timeout 30
+agentctl result "$id"
+```
+
+- `validate` 检查任务依赖、上下文范围和预算，不执行脚本或探测外部 API。`--request-id` 适合网络或终端断开后重试提交。相同 ID、相同工作流和预算复用上次结果。想重新执行时使用新 ID。它不会检查路径指向的文件是否改变。
+- `watch --after N` 从序号 N 之后继续。`agentctl cancel "$id"` 取消整个工作流，`agentctl kill "$id" coder` 只处理单个任务。`pause`、`resume` 和 `reprioritize` 作用于单个任务。`wait` 的超时只结束客户端等待。`--wall-seconds` 是整个工作流的时间预算。
+- `run`、`goal`、`wait`、`result` 成功返回 0，失败或取消返回 1，参数或连接错误返回 2，尚未结束的 `result` 返回 3，客户端超时返回 124。结果过大时可用 `inspect` 读取单个任务。
+- 套接字默认放在 `$XDG_RUNTIME_DIR/agentos`，若缺失则回退到状态目录。SQLite 默认放在 `${XDG_STATE_HOME:-$HOME/.local/state}/agentos`。切换 `--socket` 需在客户端子命令前指定。重新启动时沿用同一数据库。已有状态库在升级前宜停止服务并备份。收发消息、用户输入和模型返回可能包含私密内容，记录由本机用户自行管理。
+
+## 检查真实项目
+
+```bash
+agentctl check /path/to/project --tests tests
+```
+
+两个进程在独立临时副本中分别执行 `python3 -m compileall -q .` 和 `python3 -m unittest discover -s tests`。命令非零会导致任务失败。工具使用沙箱内的系统 Python，不能访问项目的 `.venv` 或网络。需要项目依赖时请先确认目标系统 Python 已提供这些包。区分通过、零用例及跳过时要阅读测试摘要。原始目录不会收到输出文件。每个任务在启动时单独制作副本，需要一致输入时应使用固定检出版本。
+
+## 让自己的应用接入
+
+```bash
+printf 'AgentOS\nhello\nAGENTOS\n' > /tmp/agentos-lines.txt
+python examples/text_review.py /tmp/agentos-lines.txt
+```
+
+[这个例子](../examples/text_review.py)的第一个角色把文本统一为小写，第二个只读取前者的输出并给出重复行号，预期 `duplicates` 为 `[[1, 3]]`。将 `op` 设为 `tool` 并提供绝对路径 `args.workspace`、命令数组 `args.argv` 和可选 `args.input`。每个工具在独立副本运行，标准输入是一份 JSON，含 `input`、`dependencies`、`context`。进程应以 0 退出并只输出一个 UTF-8 JSON 对象，标准输出与标准错误合计最多 48 KiB。任意安装在宿主系统且挂入沙箱的解释器都能使用这套协议。
+
+Python 调用直接使用 `from agentos.client import Client`。`Client().run(workflow)` 返回含状态的结果对象。异步提交可用 `key = Client().submit(workflow, workers=1, peer_wait="on-demand")`，再按需调用 `events(key)`、`wait(key)` 或 `cancel(key)`。SDK 为同步接口，每次调用建立独立的本地连接。
+
+双向协作可以在 `peer_exchange` 的步骤中执行 `{"action":"tool","args":{...},"from_peer":true}`，最近收到的值按发送者 ID 放进 `dependencies`。用 `send.from_tool` 的字段列表选择要发出的结果。消息上限 32 KiB，`recv.from` 选择发送者。普通工作流没有声明消息步骤时，调度器只按 `deps` 等待上游终态。
+
+## 自然语言目标
+
+服务进程从本地用户的 `${XDG_CONFIG_HOME:-$HOME/.config}/agentos/model.json` 读取 `base_url`、`model`、`api_key`。文件权限须为 600，密钥不随安装包分发。也可在启动前使用 README 里的环境变量。`agentctl status` 只显示模型名。确认允许发送内容后再运行下面的命令。
+
+```bash
+agentctl goal '找出标签归一化的边界条件并给出修改建议' --context-file agentos/_example_labels.py --wall-seconds 180 --token-budget 6000
+```
+
+规划、分析和汇总都会访问配置的模型服务。Token 预算按服务已报告用量执行，已在途的请求仍可能计费。重启时已确认的消息和工具步骤从检查点继续，尚未确认的外部请求可能再次执行。具体保证见[架构说明](architecture.md)。

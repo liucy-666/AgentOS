@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 WORK = Path("/work")
@@ -20,21 +21,37 @@ def confined(name):
     return path
 
 
-def run_command(args):
+def run_command(args, *, stdin=subprocess.DEVNULL, strict=False):
     if not isinstance(args, list) or not args or any(not isinstance(part, str) or "\0" in part for part in args):
         raise ValueError("command must be a nonempty argv array")
     output = bytearray()
-    with subprocess.Popen(args, cwd=WORK, stdin=subprocess.DEVNULL,
+    with subprocess.Popen(args, cwd=WORK, stdin=stdin,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         while data := process.stdout.read(4096):
             output.extend(data)
+            if strict and len(output) > 48 * 1024:
+                process.kill()
+                raise ValueError("tool response exceeds 48 KiB")
             del output[:-48 * 1024]
-        return {"returncode": process.wait(), "output": output.decode("utf-8", errors="replace")}
+        return {"returncode": process.wait(), "output": output.decode("utf-8", errors="strict" if strict else "replace")}
 
 
 def dispatch(request):
     shutil.copytree("/input", WORK, symlinks=True, dirs_exist_ok=True)
     action = request.get("action", "exec")
+    if action == "tool":
+        # A file avoids deadlocking when a tool writes before draining stdin.
+        with tempfile.TemporaryFile() as source:
+            source.write(json.dumps(request["payload"], allow_nan=False).encode() + b"\n")
+            source.seek(0)
+            result = run_command(request["argv"], stdin=source, strict=True)
+        if result["returncode"]:
+            raise ValueError(f"tool exited with code {result['returncode']}: {result['output'][-500:]}")
+        value = json.loads(result["output"])
+        if not isinstance(value, dict):
+            raise ValueError("tool must print one JSON object")
+        json.dumps(value, allow_nan=False)
+        return {"value": value}
     if action == "read":
         path = confined(request["path"])
         with path.open(encoding="utf-8") as stream:

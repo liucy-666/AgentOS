@@ -4,13 +4,14 @@ import argparse
 import asyncio
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import sys
 
 from .context import MAX_BLOCKS
 from .model import model_settings, task_goal
 from .resources import doctor
-from .runtime import Journal, Runtime, read_workflow, validate_workflow
+from .runtime import Journal, PEER_WAIT_POLICIES, Runtime, read_workflow, validate_workflow
 
 
 def positive(value):
@@ -28,10 +29,15 @@ def bounded_percent(value):
 
 
 def options():
-    parser = argparse.ArgumentParser(prog="agentctl", description="AgentOS Linux runtime")
+    parser = argparse.ArgumentParser(prog="agentos", description="AgentOS Linux runtime")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run a JSON workflow")
     run.add_argument("workflow", type=Path)
+    peer_wait = run.add_mutually_exclusive_group()
+    peer_wait.add_argument("--peer-wait", choices=PEER_WAIT_POLICIES, default="block",
+                           help="choose how Workers wait for a peer message")
+    peer_wait.add_argument("--yield-on-receive", dest="peer_wait", action="store_const", const="always",
+                           default=argparse.SUPPRESS, help="alias for --peer-wait always")
     goal = sub.add_parser("goal", help="plan and execute a natural-language goal with a model")
     goal.add_argument("goal")
     goal.add_argument("--context-file", type=Path, action="append", default=[], help="attach a UTF-8 text file")
@@ -42,7 +48,7 @@ def options():
         launch.add_argument("--model-slots", type=positive, default=1)
         launch.add_argument("--memory-mib", type=positive, default=288)
         launch.add_argument("--memory-pressure", type=bounded_percent, default=10.0)
-        launch.add_argument("--cgroup-root", type=Path)
+        launch.add_argument("--cgroup-root", type=Path, default=os.environ.get("AGENTOS_CGROUP_ROOT"))
         launch.add_argument("--no-compression", action="store_true")
         launch.add_argument("--events", type=Path, help="write a new JSONL event log")
         launch.add_argument("--live", action="store_true", help="stream lifecycle events to stderr")
@@ -55,8 +61,9 @@ def options():
     return parser
 
 
-def goal_workflow(args):
-    model_settings()
+def goal_workflow(args, *, check_model=True):
+    if check_model:
+        model_settings()
     goal = task_goal({"goal": args.goal})
     if len(args.context_file) > MAX_BLOCKS:
         raise ValueError(f"goal accepts at most {MAX_BLOCKS} context files")
@@ -139,13 +146,15 @@ def main():
                 tasks, context = goal_workflow(args)
             with args.events.open("x", encoding="utf-8") if args.events else nullcontext() as log:
                 journal = Journal(log, live=args.live)
+                peer_wait = args.peer_wait if args.command == "run" else "block"
                 runtime = Runtime(journal, workers=args.workers, memory_mib=args.memory_mib,
                                   model_slots=args.model_slots, policy=args.policy,
                                   compress=not args.no_compression, cgroup_root=args.cgroup_root,
-                                  pressure_threshold=args.memory_pressure)
+                                  pressure_threshold=args.memory_pressure, peer_wait=peer_wait)
                 workflow = str(args.workflow) if args.command == "run" else None
                 journal.emit("run", workflow=workflow, system=doctor(), policy=args.policy,
                              workers=args.workers, memory_mib=args.memory_mib, model_slots=args.model_slots,
+                             peer_wait=peer_wait,
                              cgroup_root=str(args.cgroup_root) if args.cgroup_root else None)
                 summary = asyncio.run(runtime.run(tasks, context, channels=channels))
                 journal.emit("complete", counts=summary["counts"])
@@ -173,7 +182,7 @@ def main():
                                                     "logical_bytes_with_independent_copies": 0,
                                                     "unique_logical_bytes": 0, "stored_payload_bytes": 0})
     except (OSError, ValueError) as error:
-        parser.exit(2, f"agentctl: {error}\n")
+        parser.exit(2, f"agentos: {error}\n")
     return 0
 
 

@@ -21,19 +21,25 @@ stateDiagram-v2
     WAITING --> READY: 依赖全部成功
     WAITING --> SKIPPED: 依赖失败或取消
     READY --> RUNNING: 资源准入
+    RUNNING --> WAITING_MESSAGE: 保存进度并释放 Worker
+    WAITING_MESSAGE --> READY: 消息到达或重试
+    WAITING_MESSAGE --> FAILED: 等待超时且用尽重试
     RUNNING --> READY: 失败且仍有重试预算
     RUNNING --> SUCCEEDED: 结果提交
     RUNNING --> FAILED: 尝试用尽
     WAITING --> SUSPENDED: 暂停
     READY --> SUSPENDED: 暂停
     RUNNING --> SUSPENDED: 冻结 Worker
+    WAITING_MESSAGE --> SUSPENDED: 暂停等待
     SUSPENDED --> WAITING: 恢复依赖等待
     SUSPENDED --> READY: 恢复排队
     SUSPENDED --> RUNNING: 解冻 Worker
+    SUSPENDED --> WAITING_MESSAGE: 恢复消息等待
     SUSPENDED --> FAILED: Worker 提前退出
     WAITING --> CANCELLED
     READY --> CANCELLED
     RUNNING --> CANCELLED
+    WAITING_MESSAGE --> CANCELLED
     SUSPENDED --> CANCELLED
 ```
 
@@ -68,7 +74,15 @@ sequenceDiagram
 | `peer`、`peer_reply` | 成员发送、限时接收、入队确认与错误 |
 | `result` | Worker 最终结果以及可选的派生任务 |
 
-命名通道使用每工作流独立的内存邮箱，每个收件箱限 8 条，整个工作流限 64 条待收消息，单条 JSON 消息限 32 KiB。运行时根据 Worker 会话确定发送者，检查发送方和接收方是否同属一个通道。每个收件箱按入队顺序交付。队列满时发送返回错误，接收等待最多 5 秒。任务进入终态会释放其收件箱。消息保存在内存，守护进程恢复后从空邮箱开始，入队确认仅表示运行时已接收，重试可能使业务消息再次发送。事件日志记录通道、通信双方、尝试次数和消息大小，任务也可以显式把接收数据写入自己的结果。需要等待彼此消息的任务要提供足够的并发资源，可用示例中的 2 个 Worker 和 FIFO 策略演示。
+每个工作流独享命名邮箱。每个收件箱限 8 条，整个工作流限 64 条待收消息，单条 JSON 消息限 32 KiB。运行时根据 Worker 会话确定发送者，检查双方的通道成员资格。默认按入队顺序交付。`recv.from` 选取指定成员最早的一条消息，其他成员的消息保持原有顺序。队列满时发送返回错误。单次接收超时可设为 0.05 至 600 秒，默认 2 秒，任务总预算也适用。终态释放收件箱。事件日志记录通道、双方、尝试次数和字节数，消息内容可能出现在任务结果和检查点中。
+
+`always` 模式的 `peer_exchange` 在没有匹配消息时保存步骤、已读消息和最近的工具结果。Worker 退出并回收 cgroup 后，任务进入 `WAITING_MESSAGE`。消息到达时任务重新排队，新的 Worker 重新通过准入，从原步骤继续。切换保留原尝试编号和任务超时预算。Linux CPU 时间与地址空间限额按物理进程设置。
+
+常驻模式将收发带来的邮箱变更和步骤游标、事件在同一 SQLite 事务中提交，提交成功后才回复 Worker。工具步骤完成后也要先存下结果才能进入下一步。恢复时从快照重建邮箱与游标，用绝对截止时间折算剩余预算。守护进程停机时间计入等待。测试覆盖消息已入队且 Worker 已退出、消息已确认但 Worker 仍运行两个崩溃点。旧快照缺少通信状态时中断的通信任务会失败。一次性 `agentos run` 没有持久化恢复。未提交的工具调用可能重跑，外部副作用仍需业务层幂等。
+
+按需模式 `--peer-wait on-demand` 先看 `recv.from`，未指定时尝试在双人通道推断唯一发送者。候选不唯一时保留阻塞接收。调度器复用派发时的资源准入判断，要求发送方处于 `READY`、当前无法准入，且扣除等待方的资源后可以准入。满足时才让出 Worker。等待期间每 25 毫秒复查，消息到达直接唤醒。让出后，调度器在当前工作流中优先选择可派发的发送方。发送者也在等消息、存在逻辑循环或需要其他工作流先释放资源时，这个判断无法保证进展，仍依靠超时和取消收敛。
+
+`--request-id` 将业务请求 ID 与工作流 ID 同事务入库。重发同一工作流和参数会复用已有记录，参数冲突返回错误。`cancel` 先持久化 `CANCELLING` 再取消运行协程，清理 Worker 后提交 `CANCELLED`。重启时会继续未完成的取消。`wait` 的客户端超时或断开不会取消后台执行。
 
 工具沙箱从显式指定的项目目录复制普通文件，过滤符号链接、`.git`、`.env` 及工作产物，输入快照最多 64 MiB 和 10,000 个文件或目录。bubblewrap 在独立的 Linux 命名空间内只读挂入快照和系统运行库，在临时文件系统中执行检索、受限命令与验证。系统不向沙箱继承宿主环境变量。工作流可设置 `pids_max` 和 `io_max`，后者要求系统已委派 `io` 控制器。正常使用工具沙箱要求 `cpu`、`memory`、`pids` 委派齐全。
 

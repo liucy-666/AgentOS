@@ -15,7 +15,12 @@ MAX_PACKET = 64 * 1024
 INLINE_PAYLOAD = 16 * 1024
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_BLOCKS = 128
-SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+# Portable Python builds sometimes omit these Linux UAPI constants. The
+# kernel still has to set and verify all four seals or the operation fails.
+ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1033)
+GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
+SEALS = (getattr(fcntl, "F_SEAL_WRITE", 8) | getattr(fcntl, "F_SEAL_GROW", 4)
+         | getattr(fcntl, "F_SEAL_SHRINK", 2) | getattr(fcntl, "F_SEAL_SEAL", 1))
 
 
 def sealed_memfd(name, data):
@@ -23,7 +28,7 @@ def sealed_memfd(name, data):
     try:
         with os.fdopen(os.dup(fd), "wb") as stream:
             stream.write(data)
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
+        fcntl.fcntl(fd, ADD_SEALS, SEALS)
     except BaseException:
         os.close(fd)
         raise
@@ -144,7 +149,7 @@ def send_packet(channel, fields, payload=None, *, blocks=()):
 def read_sealed(fd, size, *, compressed=False, offset=0, length=None):
     if type(size) is not int or size < 0 or os.fstat(fd).st_size != size:
         raise ValueError("IPC descriptor size does not match its metadata")
-    if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & SEALS != SEALS:
+    if fcntl.fcntl(fd, GET_SEALS) & SEALS != SEALS:
         raise ValueError("IPC descriptor is not sealed")
     if not size:
         if offset or length:

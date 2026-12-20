@@ -18,6 +18,23 @@ def pressure(cgroup=None):
     return readings
 
 
+def delegated_service_root():
+    """Use only a private systemd service cgroup, never a shared session."""
+    group = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                  if line.startswith("0::/")), "")
+    root = Path("/sys/fs/cgroup") / group.lstrip("/")
+    if not group or root.name != "agentos.service" or ".." in root.parts:
+        raise ValueError("--systemd requires a delegated agentos.service cgroup")
+    controllers = (root / "cgroup.controllers").read_text().split()
+    if not {"cpu", "memory", "pids"} <= set(controllers):
+        raise ValueError("agentos.service needs Delegate=cpu memory pids in the user slice")
+    launcher = root / "daemon"
+    launcher.mkdir(exist_ok=True)
+    (launcher / "cgroup.procs").write_text(str(os.getpid()))
+    (root / "cgroup.subtree_control").write_text("+cpu +memory +pids")
+    return root
+
+
 def limits(cpu_seconds, memory_mib):
     for key, maximum in (
         (resource.RLIMIT_CPU, cpu_seconds),

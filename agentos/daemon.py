@@ -8,17 +8,18 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import sqlite3
 import stat
 import time
 import uuid
 
-from .resources import Cgroups
-from .runtime import Capacity, Journal, Runtime, TERMINAL, validate_workflow
+from .resources import Cgroups, delegated_service_root, doctor
+from .runtime import Capacity, Journal, PEER_WAIT_POLICIES, Runtime, TERMINAL, validate_workflow
 
 
 MAX_LINE = 64 * 1024 * 1024
-DONE = {"SUCCEEDED", "FAILED"}
+DONE = {"SUCCEEDED", "FAILED", "CANCELLED"}
 
 
 def state_dir():
@@ -60,13 +61,28 @@ class Database:
                 workflow_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY (workflow_id, seq)
             );
+            CREATE TABLE IF NOT EXISTS submission_keys (
+                request_id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL REFERENCES workflows(id)
+            );
         """)
 
-    def submit(self, workflow, options):
+    def prior_submission(self, request_id, workflow, options):
+        row = self.db.execute("SELECT workflow_id FROM submission_keys WHERE request_id=?", (request_id,)).fetchone()
+        if not row:
+            return None
+        previous = self.fetch(row["workflow_id"])
+        if json.loads(previous["workflow"]) != workflow or json.loads(previous["options"]) != options:
+            raise ValueError("request ID was already used for a different workflow or budget")
+        return {"id": previous["id"], "status": previous["status"], "reused": True}
+
+    def submit(self, workflow, options, request_id=None):
         key = uuid.uuid4().hex[:16]
         with self.db:
             self.db.execute("INSERT INTO workflows VALUES (?, ?, 'QUEUED', ?, ?, NULL, NULL, NULL)",
                             (key, time.time(), dumps(workflow), dumps(options)))
+            if request_id is not None:
+                self.db.execute("INSERT INTO submission_keys VALUES (?, ?)", (request_id, key))
         return key
 
     def fetch(self, key):
@@ -76,7 +92,12 @@ class Database:
         return row
 
     def pending(self):
-        return self.db.execute("SELECT id FROM workflows WHERE status IN ('QUEUED','RUNNING') ORDER BY created")
+        return self.db.execute("SELECT id FROM workflows WHERE status IN ('QUEUED','RUNNING','CANCELLING') ORDER BY created")
+
+    def outcome(self, key):
+        row = self.fetch(key)
+        return {"id": key, "status": row["status"], "error": row["error"],
+                "result": json.loads(row["result"]) if row["result"] else None}
 
     def events(self, key, after, limit=128):
         return [json.loads(row[0]) for row in self.db.execute(
@@ -87,8 +108,10 @@ class Database:
         with self.db:
             self.db.executemany("INSERT INTO events VALUES (?, ?, ?)",
                                 [(key, event["seq"], dumps(event)) for event in events])
-            self.db.execute("UPDATE workflows SET status=?,snapshot=?,result=?,error=? WHERE id=?", (
-                status, dumps(snapshot), dumps(result) if result is not None else None, error, key,
+            self.db.execute("""UPDATE workflows SET
+                status=CASE WHEN status='CANCELLING' AND ?='RUNNING' THEN status ELSE ? END,
+                snapshot=?,result=?,error=? WHERE id=?""", (
+                status, status, dumps(snapshot), dumps(result) if result is not None else None, error, key,
             ))
 
 
@@ -123,7 +146,7 @@ class Service:
         self.options = options
         self.backends = backends
         self.active = {}
-        self.jobs = set()
+        self.jobs = {}
         self.capacity = Capacity(options.workers, options.memory_mib, options.model_slots)
 
     def start(self, key):
@@ -139,18 +162,59 @@ class Service:
                           compress=not self.options.no_compression, pressure_threshold=self.options.memory_pressure,
                           cgroup_root=self.options.cgroup_root, capacity=self.capacity,
                           checkpoint=journal.checkpoint, backends=self.backends, token_budget=options.get("token_budget"),
-                          used_tokens=(previous_usage[0] or 0) if previous_usage else 0)
+                          used_tokens=(previous_usage[0] or 0) if previous_usage else 0,
+                          yield_on_receive=options.get("yield_on_receive", False), peer_wait=options.get("peer_wait"))
         self.active[key] = runtime
         job = asyncio.create_task(self.run(key, runtime, row, workflow, options))
-        self.jobs.add(job)
-        job.add_done_callback(self.jobs.discard)
+        self.jobs[key] = job
+        job.add_done_callback(lambda _: self.jobs.pop(key, None))
+
+    def cancel(self, key):
+        row = self.db.fetch(key)
+        if row["status"] in DONE or row["status"] == "CANCELLING":
+            return {"id": key, "status": row["status"]}
+        with self.db.db:
+            self.db.db.execute("UPDATE workflows SET status='CANCELLING' WHERE id=?", (key,))
+        # A task that has not started yet must enter run() to close its record.
+        if self.active[key].agents:
+            self.jobs[key].cancel()
+        return {"id": key, "status": "CANCELLING"}
+
+    def status(self):
+        from .model import model_settings
+        try:
+            model = model_settings()[1]
+        except (OSError, ValueError):
+            model = None
+        root = self.options.cgroup_root
+        sandbox = bool(root and shutil.which("bwrap") and
+                       "pids" in (root / "cgroup.subtree_control").read_text().split())
+        active = self.capacity.active.values()
+        return {"pid": os.getpid(), "active_workflows": len(self.active),
+                "workers": self.capacity.workers, "busy_workers": len(self.capacity.active),
+                "memory_mib": self.capacity.memory_mib, "reserved_mib": sum(a.memory_mib for a in active),
+                "model_slots": self.capacity.model_slots, "model": model, "sandbox_configured": sandbox,
+                "system": doctor()}
+
+    def top(self):
+        from collections import Counter
+
+        rows = []
+        for key, runtime in self.active.items():
+            rows.append({"id": key, "policy": runtime.policy, "peer_wait": runtime.peer_wait,
+                         "states": dict(Counter(a.state for a in runtime.agents.values())),
+                         "tokens": runtime.used_tokens, "workers": len(runtime.active),
+                         "reserved_mib": sum(runtime.agents[k].task.memory_mib for k in runtime.active)})
+        return {"status": self.status(), "workflows": rows}
 
     async def run(self, key, runtime, row, workflow, options):
         journal = runtime.journal
         try:
-            if row["status"] == "RUNNING":
+            if row["status"] in ("RUNNING", "CANCELLING"):
                 await self.clean_interrupted_groups(key)
                 journal.emit("recovered")
+            if self.db.fetch(key)["status"] == "CANCELLING":
+                raise asyncio.CancelledError
             remaining = options.get("wall_seconds")
             if remaining is not None:
                 remaining = max(0.0, remaining - (time.time() - row["created"]))
@@ -162,6 +226,18 @@ class Service:
             status = "SUCCEEDED" if set(result["counts"]) <= {"SUCCEEDED"} else "FAILED"
             journal.emit("complete", counts=result["counts"], status=status)
             journal.checkpoint(runtime.snapshot(), status, result)
+        except asyncio.CancelledError:
+            if self.db.fetch(key)["status"] != "CANCELLING":
+                raise
+            detail = "workflow cancelled by operator"
+            runtime.cancel_unfinished(detail)
+            snapshot = runtime.snapshot() or json.loads(row["snapshot"] or "[]")
+            for item in snapshot:
+                item.pop("ipc", None)
+                if item["state"] not in TERMINAL:
+                    item.update(state="CANCELLED", error=detail)
+            journal.emit("complete", status="CANCELLED", error=detail)
+            journal.checkpoint(snapshot, "CANCELLED", error=detail)
         except Exception as error:
             detail = "workflow wall-time budget exhausted" if isinstance(error, asyncio.TimeoutError) else str(error)
             if isinstance(error, asyncio.TimeoutError):
@@ -194,12 +270,13 @@ class Service:
                 if group.exists():
                     raise RuntimeError(f"interrupted cgroup did not drain: {group}")
 
-    def submit(self, request):
+    def submit(self, request, *, validate_only=False):
         workflow = request.get("workflow")
         validate_workflow(workflow, self.options.memory_mib)
         options = {"workers": request.get("workers"), "model_slots": request.get("model_slots"),
                    "policy": request.get("policy", "aware"), "token_budget": request.get("token_budget"),
-                   "wall_seconds": request.get("wall_seconds")}
+                   "wall_seconds": request.get("wall_seconds"),
+                   "yield_on_receive": request.get("yield_on_receive", False), "peer_wait": request.get("peer_wait")}
         if options["workers"] is None:
             options["workers"] = self.options.per_workflow_workers
         if options["model_slots"] is None:
@@ -209,12 +286,25 @@ class Service:
                 raise ValueError(f"{name} is outside the daemon capacity")
         if options["policy"] not in ("fifo", "aware"):
             raise ValueError("unknown scheduling policy")
+        if type(options["yield_on_receive"]) is not bool:
+            raise ValueError("yield_on_receive must be a boolean")
+        if options["peer_wait"] is not None and options["peer_wait"] not in PEER_WAIT_POLICIES:
+            raise ValueError("unknown peer wait policy")
         for name in ("token_budget", "wall_seconds"):
             if options[name] is not None and (type(options[name]) is not int or options[name] < 1):
                 raise ValueError(f"{name} must be a positive integer")
+        request_id = request.get("request_id")
+        if request_id is not None:
+            if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
+                raise ValueError("request_id must be a nonempty string of up to 128 characters")
+            previous = self.db.prior_submission(request_id, workflow, options)
+            if previous and not validate_only:
+                return previous
+        if validate_only:
+            return {"valid": True, "tasks": len(workflow["tasks"]), "options": options}
         if len(self.active) >= 128:
             raise ValueError("workflow submission queue is full")
-        key = self.db.submit(workflow, options)
+        key = self.db.submit(workflow, options, request_id)
         self.start(key)
         return {"id": key, "status": "QUEUED"}
 
@@ -258,8 +348,24 @@ class Service:
                         break
                     await asyncio.sleep(0.1)
                 return
-            if action == "submit":
-                result = self.submit(request)
+            if action in ("submit", "validate"):
+                result = self.submit(request, validate_only=action == "validate")
+            elif action == "status":
+                result = self.status()
+            elif action == "top":
+                result = self.top()
+            elif action == "cancel":
+                result = self.cancel(key)
+            elif action in ("result", "wait"):
+                self.db.fetch(key)
+                job = self.jobs.get(key)
+                if action == "wait" and job:
+                    # A disconnected client must not cancel shared work.
+                    while not job.done():
+                        if reader.at_eof():
+                            return
+                        await asyncio.wait([job], timeout=1)
+                result = self.db.outcome(key)
             elif action == "ps" and not key:
                 result = [dict(row) for row in self.db.db.execute(
                     "SELECT id,status,created,error FROM workflows ORDER BY created DESC LIMIT 128"
@@ -329,9 +435,9 @@ async def serve(args):
             async with server:
                 await stop.wait()
         finally:
-            for job in service.jobs:
+            for job in service.jobs.values():
                 job.cancel()
-            await asyncio.gather(*service.jobs, return_exceptions=True)
+            await asyncio.gather(*service.jobs.values(), return_exceptions=True)
             args.socket.unlink(missing_ok=True)
 
 
@@ -340,22 +446,29 @@ def main():
     parser.add_argument("--socket", type=Path, default=socket_path())
     parser.add_argument("--database", type=Path, default=state_dir() / "checkpoints.sqlite3")
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--per-workflow-workers", type=int, default=2)
-    parser.add_argument("--model-slots", type=int, default=2)
+    parser.add_argument("--per-workflow-workers", type=int)
+    parser.add_argument("--model-slots", type=int)
     parser.add_argument("--memory-mib", type=int, default=768)
     parser.add_argument("--memory-pressure", type=float, default=10.0, metavar="PERCENT",
                         help="PSI some avg10 threshold for CPU, memory and I/O (default: 10)")
     parser.add_argument("--no-compression", action="store_true", help="keep context blocks uncompressed")
     parser.add_argument("--cgroup-root", type=Path, default=os.environ.get("AGENTOS_CGROUP_ROOT"))
+    parser.add_argument("--systemd", action="store_true", help="use agentos.service's delegated cgroup")
     args = parser.parse_args()
+    if args.per_workflow_workers is None:
+        args.per_workflow_workers = min(2, args.workers)
+    if args.model_slots is None:
+        args.model_slots = min(2, args.workers)
     if (not 1 <= args.per_workflow_workers <= args.workers or not 1 <= args.model_slots <= args.workers
             or args.memory_mib < 32):
         parser.error("invalid daemon capacity")
     if not 0 <= args.memory_pressure <= 100:
         parser.error("--memory-pressure must be in [0, 100]")
     try:
+        if args.systemd:
+            args.cgroup_root = delegated_service_root()
         asyncio.run(serve(args))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error) as error:
         parser.exit(2, f"agentosd: {error}\n")
 
 

@@ -11,6 +11,7 @@ import time
 import unittest
 
 from agentos.control import query
+from agentos.client import Client
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -118,6 +119,117 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertEqual(self.inspect(key, "long")["state"], "CANCELLED")
         self.assertEqual(self.inspect(key, "after")["state"], "CANCELLED")
 
+    def test_workflow_cancel_and_client_disconnect(self):
+        client = Client(self.socket)
+        tasks = [{"id": "long", "op": "sleep", "args": {"seconds": 6}, "timeout": 10},
+                 {"id": "queued", "op": "sleep", "deps": ["long"]}]
+        self.assertTrue(client.validate({"tasks": tasks})["valid"])
+        self.assertEqual(client.request("ps"), [])
+        key = client.submit({"tasks": tasks})
+        self.wait(lambda: self.inspect(key, "long")["pid"])
+        with self.assertRaises(TimeoutError):
+            client.wait(key, timeout=.05)
+        self.assertEqual(client.result(key)["status"], "RUNNING")
+        self.assertEqual(client.status()["busy_workers"], 1)
+        self.assertEqual(client.request("top")["workflows"][0]["id"], key)
+        self.assertEqual(client.cancel(key)["status"], "CANCELLING")
+        self.assertEqual(client.wait(key, timeout=5)["status"], "CANCELLED")
+        self.assertEqual(client.cancel(key)["status"], "CANCELLED")
+        self.assertEqual(client.status()["reserved_mib"], 0)
+        self.assertEqual([a["state"] for a in client.request("ps", workflow_id=key)], ["CANCELLED"] * 2)
+
+    def test_retrying_submit_does_not_execute_twice_across_restart(self):
+        client = Client(self.socket)
+        flow = {"tasks": [{"id": "first", "op": "read_context"}]}
+        first = client.submit(flow, request_id="release-1")
+        self.assertEqual(client.wait(first)["status"], "SUCCEEDED")
+        self.stop(self.process)
+        self.start()
+        self.assertEqual(client.submit(flow, request_id="release-1"), first)
+        with self.assertRaisesRegex(ValueError, "already used"):
+            client.submit(flow, request_id="release-1", workers=2)
+        self.assertEqual(len(client.request("ps")), 1)
+
+    def test_cli_validation_submit_wait_and_result_codes(self):
+        def command(*args, workflow=None, code=0):
+            result = subprocess.run([sys.executable, "-B", "-m", "agentos.control", "--socket", self.socket,
+                                     *args], cwd=PROJECT, capture_output=True, timeout=10, text=True,
+                                    input=json.dumps(workflow) if workflow else None)
+            self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+            return result.stdout.strip()
+
+        basic = {"tasks": [{"id": "a", "op": "read_context"}], "context": ["abc"]}
+        self.assertTrue(json.loads(command("validate", "-", workflow=basic))["valid"])
+        key = command("submit", "-", "--id-only", workflow=basic)
+        self.assertEqual(json.loads(command("wait", key))["status"], "SUCCEEDED")
+        states = json.loads(command("result", key))["result"]["states"]
+        self.assertEqual(states["a"]["result"]["lengths"], [3])
+        result = command("run", "-", workflow={"tasks": [{"id": "a", "op": "crash"}]}, code=1)
+        self.assertEqual(json.loads(result)["status"], "FAILED")
+
+    def test_restart_preserves_cursor_and_unread_messages(self):
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_text())
+        workflow["tasks"].insert(1, {"id": "delay", "op": "sleep", "args": {"seconds": 0.9}})
+        for item in workflow["tasks"]:
+            item["timeout"] = 10
+            for step in item.get("args", {}).get("steps", []):
+                if step["action"] == "recv":
+                    step["timeout"] = 5
+        key = self.request("submit", workflow=workflow, workers=1, policy="fifo", peer_wait="always")["id"]
+        self.wait(lambda: self.inspect(key, "delay")["pid"])
+        self.assertEqual(self.inspect(key, "coder")["state"], "WAITING_MESSAGE")
+        self.process.kill()
+        self.process.wait(timeout=5)
+        self.start()
+        trace = self.events(key)
+        self.assertEqual(self.request("result", workflow_id=key)["status"], "SUCCEEDED")
+        self.assertEqual([e["sender"] for e in trace if e["event"] == "peer_send"],
+                         ["coder", "reviewer", "coder"])
+        self.assertEqual(sum(e["event"] == "peer_recv" for e in trace), 3)
+        self.assertEqual(self.inspect(key, "coder")["attempts"], 1)
+
+    def test_restart_after_ack_before_worker_exit(self):
+        flow = json.loads((PROJECT / "examples/peer_review.json").read_text())
+        flow["tasks"][1]["deps"] = ["hold"]
+        flow["tasks"].append({"id": "hold", "op": "sleep", "args": {"seconds": 0.7}})
+        for task in flow["tasks"][:2]:
+            task["timeout"] = 10
+            for step in task["args"]["steps"]:
+                if step["action"] == "recv":
+                    step["timeout"] = 5
+        key = self.request("submit", workflow=flow, workers=2, policy="fifo", peer_wait="on-demand")["id"]
+        with sqlite3.connect(self.database) as db:
+            self.wait(lambda: db.execute("SELECT seq FROM events WHERE workflow_id=? AND "
+                                         "json_extract(data, '$.event')='peer_wait_start'", (key,)).fetchone())
+        self.process.kill()
+        self.process.wait(timeout=5)
+        self.start()
+        trace = self.events(key)
+        self.assertEqual(self.request("result", workflow_id=key)["status"], "SUCCEEDED")
+        self.assertEqual(sum(e["event"] == "peer_send" for e in trace), 3)
+        self.assertTrue(any(e["event"] == "peer_restored" and e["step"] == 1 for e in trace))
+
+    @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"),
+                         "requires a delegated cgroup and bubblewrap")
+    def test_user_json_tool_dependency_and_failure(self):
+        root = Path(self.directory.name) / "app"
+        root.mkdir()
+        (root / "app.py").write_text(
+            'import sys, json\nr = json.load(sys.stdin)\n'
+            'if sys.argv[1] == "count": print(json.dumps({"n": len(r["context"][0])}))\n'
+            'elif sys.argv[1] == "sum": print(json.dumps({"n": r["dependencies"]["first"]["n"] + r["input"]}))\n'
+            'else: sys.exit(7)\n')
+        def step(key, action, deps):
+            return {"id": key, "op": "tool", "deps": deps,
+                    "args": {"workspace": str(root), "input": 2, "argv": ["python3", "app.py", action]}}
+        client = Client(self.socket)
+        response = client.run({"context": ["你好"], "tasks": [step("first", "count", []),
+                               step("second", "sum", ["first"]), step("bad", "fail", [])]})
+        self.assertEqual(response["status"], "FAILED")
+        states = response["result"]["states"]
+        self.assertEqual(states["second"]["result"], {"n": 4}, states)
+        self.assertIn("code 7", states["bad"]["error"])
+
     def test_submit_rejects_invalid_workflows_before_sqlite_insert(self):
         cases = [
             ([{"id": "a", "op": "unknown"}], "unknown operation"),
@@ -154,6 +266,86 @@ class DaemonAcceptance(unittest.TestCase):
         ]}}])
         self.events(other)
         self.assertIn("not a member", self.inspect(other, "intruder")["error"])
+
+    def test_peer_receive_yields_single_worker_without_replaying_steps(self):
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_text(encoding="utf-8"))
+        key = self.request("submit", workflow=workflow, policy="fifo", workers=1,
+                           yield_on_receive=True, wall_seconds=8)["id"]
+        trace = self.events(key)
+        for task_id in ("coder", "reviewer"):
+            result = self.inspect(key, task_id)
+            self.assertEqual((result["state"], result["attempts"]), ("SUCCEEDED", 1))
+        reviewer = self.inspect(key, "reviewer")
+        self.assertEqual([row["value"] for row in reviewer["result"]["received"]],
+                         [{"proposal": "Use Unicode case folding"}, {"example": "Straße -> strasse"}])
+        workers = [(row["event"], row["id"]) for row in trace if row["event"] in ("worker_start", "worker_exit")]
+        self.assertEqual(workers, [(event, task_id) for task_id in ("coder", "reviewer", "coder", "reviewer")
+                                   for event in ("worker_start", "worker_exit")])
+        self.assertEqual([row["resuming"] for row in trace if row["event"] == "dispatch"],
+                         [False, False, True, True])
+        messages = [row["event"] for row in trace if row["event"] in ("peer_send", "peer_recv")]
+        self.assertEqual(messages, ["peer_send", "peer_recv"] * 3)
+
+    def test_peer_receive_yield_still_times_out_without_a_sender(self):
+        workflow = {
+            "channels": [{"name": "review", "members": ["a", "b"]}],
+            "tasks": [{"id": task_id, "op": "peer_exchange", "args": {"steps": [
+                {"action": "recv", "channel": "review", "timeout": 0.5},
+            ]}} for task_id in ("a", "b")],
+        }
+        key = self.request("submit", workflow=workflow, workers=1, yield_on_receive=True, wall_seconds=6)["id"]
+        trace = self.events(key)
+        self.assertEqual(sum(row["event"] == "worker_start" for row in trace), 2)
+        for task_id in ("a", "b"):
+            result = self.inspect(key, task_id)
+            self.assertEqual((result["state"], result["error"]), ("FAILED", "peer receive timed out"))
+
+    def test_on_demand_yields_only_to_a_resource_blocked_sender(self):
+        workflow = json.loads((PROJECT / "examples/peer_review.json").read_text(encoding="utf-8"))
+        for workers, expected in ((1, ["reviewer", "coder"]), (2, [])):
+            with self.subTest(workers=workers):
+                key = self.request("submit", workflow=workflow, workers=workers, policy="fifo",
+                                   peer_wait="on-demand", wall_seconds=8)["id"]
+                trace = self.events(key)
+                self.assertEqual([row["sender"] for row in trace if row["event"] == "peer_yield"], expected)
+                self.assertEqual(sum(row["event"] == "worker_start" for row in trace), 2 + len(expected))
+                for task_id in ("coder", "reviewer"):
+                    status = self.inspect(key, task_id)
+                    self.assertEqual((status["state"], status["attempts"]), ("SUCCEEDED", 1))
+
+    def test_on_demand_rechecks_when_the_sender_becomes_ready(self):
+        receive = {"action": "recv", "channel": "review"}
+        send = {"action": "send", "channel": "review", "to": "receiver", "value": "finished"}
+        workflow = {
+            "channels": [{"name": "review", "members": ["receiver", "sender"]}],
+            "tasks": [
+                {"id": "receiver", "op": "peer_exchange", "args": {"steps": [receive]}},
+                {"id": "dependency", "op": "sleep", "args": {"seconds": 0.2}},
+                {"id": "independent", "op": "sleep", "args": {"seconds": 0.7}},
+                {"id": "sender", "op": "peer_exchange", "deps": ["dependency"], "args": {"steps": [send]}},
+            ],
+        }
+        key = self.request("submit", workflow=workflow, workers=2, policy="fifo",
+                           peer_wait="on-demand", wall_seconds=8)["id"]
+        trace = self.events(key)
+        ready = next(row["seq"] for row in trace if row.get("id") == "sender" and row.get("state") == "READY")
+        parking = next(row for row in trace if row["event"] == "peer_yield")
+        self.assertGreater(parking["seq"], ready)
+        self.assertEqual(parking["sender"], "sender")
+        self.assertEqual(self.inspect(key, "receiver")["state"], "SUCCEEDED")
+
+    def test_selective_receive_keeps_early_message_and_yields_to_named_sender(self):
+        flow = json.loads((PROJECT / "examples/team_review.json").read_text())
+        client = Client(self.socket)
+        key = client.submit(flow, workers=1, policy="fifo", peer_wait="on-demand")
+        result = client.wait(key)
+        self.assertEqual(result["status"], "SUCCEEDED", result)
+        received = result["result"]["states"]["lead"]["result"]["received"]
+        self.assertEqual([m["sender"] for m in received], ["reviewer", "tester"])
+        self.assertEqual([e["sender"] for e in client.events(key) if e["event"] == "peer_yield"], ["reviewer"])
+        flow["tasks"][1]["args"]["steps"][0]["from"] = "unregistered"
+        with self.assertRaisesRegex(ValueError, "another channel member"):
+            client.submit(flow)
 
     @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"),
                          "requires a delegated cgroup and bubblewrap")

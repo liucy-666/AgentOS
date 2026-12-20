@@ -1,5 +1,13 @@
 # AgentOS 验证报告
 
+## 0.3.0 用户版
+
+Ubuntu 22.04 WSL2 与 openEuler 24.03 LTS SP3 的原生发行版内核各通过 31 项测试，均无跳过。新增验收覆盖用户脚本与依赖结果、三人通道按来源接收、提交去重、客户端超时和工作流取消。两项故障测试直接杀掉服务，分别检查已停放的接收方和已确认发送的运行中 Worker。重启后两种情形都只发出预期的三条业务消息。
+
+在全新 Python 3.11 环境中安装 wheel，离开源码目录，启动临时守护进程。`agentctl check` 对 more-itertools v10.5.0 的 817 个用例得到 816 通过、1 跳过，对已注入回归的副本得到 37 失败、3 错误、1 跳过，客户端分别返回 0 和 1。另用 systemd 临时服务验证 `--systemd` 的 cgroup 委派、SDK 示例和重复请求 ID。没有为当前用户启用常驻自启动。
+
+[τ-bench 对照及复现说明](baselines.md)覆盖公开零售任务、三套框架、两种 AIOS 工具队列、经典 CFS 和 cgroup v2。[离线交互报告](retail-report.html)可切换 Worker 数、系统指标和任务编号。证据目录为 `ccfa-workfiles/checks/user-runtime/`。下文保留早期版本和独立实验的原始口径。
+
 ## 平台和核心行为
 
 | 阶段 | 已验证的交付 | 验证方式 |
@@ -80,6 +88,32 @@ openEuler 24.03 LTS SP3 在 QEMU/KVM 中启动发行版内核 `6.6.0-132.0.0.111
 默认阈值在两组都降低了最大并发。内存策略等待现有任务结束后再准入，后续任务排队时间累积，P99 升幅更大。每组 P99 由 24 个成功任务按最近秩计算，对应当组最慢一项。该轮所有 scope 的 `oom` 和 `oom_kill` 计数增量均为 0。高 PSI 对照证明了限流生效，在这批未触及 OOM 的任务上代价是更长的尾延迟。
 
 ![高 PSI 时准入开关对任务 P99 和工具并发的影响](figures/psi.png)
+
+## 单 Worker 的同级 Agent 通信
+
+在 openEuler 和 WSL2 上分别比较默认阻塞接收和 `--yield-on-receive`。两组均使用 `examples/peer_review.json`、FIFO、1 个 Worker、96 MiB 调度预算和每个 Worker 96 MiB cgroup 硬限额。整个实验 scope 的内存硬限额为 160 MiB。每种模式运行五次，交替执行次序。
+
+| 平台 | 阻塞接收完成 | 让出 Worker 后完成 | 阻塞组结束耗时中位数 | 让出组完成耗时中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| openEuler 24.03 LTS SP3 | 0/5 | 5/5 | 2.222 秒 | 0.291 秒 |
+| Ubuntu 22.04 WSL2 | 0/5 | 5/5 | 2.467 秒 | 0.740 秒 |
+
+阻塞组的 Coder 等到超时，Reviewer 随后启动时已无法回复。让出组每轮依次启动 Coder、Reviewer、Coder、Reviewer，同一时刻最多存活一个 Worker。每轮恰好发送和接收三条消息，两个 Agent 都只计一次尝试。阻塞组的耗时是失败结束的时间。双平台各有 22 项回归通过，包含单 Worker 续跑和没有发送方时的超时。 [openEuler 原始数据](../ccfa-workfiles/checks/peer-yield.mtgmXG/openeuler/comparison.json) · [WSL2 原始数据](../ccfa-workfiles/checks/peer-yield.mtgmXG/comparison.json)
+
+## 按需让出与真实仓库复验
+
+在 openEuler 24.03 LTS SP3 发行版内核上，用三 Agent 工作流复现 more-itertools v10.5.0 的 `take()` 回归，由 Author 传递候选补丁，Reviewer 在临时副本里应用补丁并运行 `tests.test_recipes`，最后交换复验结果和确认。候选补丁由预设规则生成。所有成功轮均运行了该模块的 176 项测试。每个配置和模式各运行 20 次，轮换三种模式的执行顺序。每档配置中，三种模式共用 FIFO、Worker 上限、内存预算和接收超时。每个 Worker 的硬限额是 192 MiB。1 Worker 档的总调度预算和 scope 硬限额分别为 192 MiB 和 320 MiB，2 Worker 档分别为 384 MiB 和 512 MiB。
+
+| Worker 上限 | 接收模式 | 完成轮数 | 成功轮 P95（ms） | 每轮让出次数中位数 | 每轮切换耗时中位数（ms） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 阻塞 | 0/20 | — | 0 | 0 |
+| 1 | 每次让出 | 20/20 | 815 | 2 | 104 |
+| 1 | 按需让出 | 20/20 | 976 | 2 | 101 |
+| 2 | 阻塞 | 20/20 | 642 | 0 | 0 |
+| 2 | 每次让出 | 20/20 | 781 | 3 | 156 |
+| 2 | 按需让出 | 20/20 | 652 | 0 | 0 |
+
+切换耗时统计从请求让出到 Worker 退出并保存进度，以及从重新派发到完成接收的时间。成功轮 P95 采用最近秩，1 Worker 阻塞组的失败结束 P95 是 3,815 ms。1 Worker 时，两种让出模式每轮都需两次切换，按需模式的 P95 在本轮更高。2 Worker 时，发送方能够并发执行，按需模式免除了每轮三次切换，P95 相较每次让出降低 16.6%。所有轮次的 scope OOM kill 增量为 0。openEuler 与 WSL2 各通过 24 项回归，覆盖发送方由等待依赖转为就绪时的重新判断。 [openEuler 原始数据与实验配置](../ccfa-workfiles/checks/peer-on-demand.PFMxww/openeuler/comparison.json) · [基准入口](../benchmarks/peer_wait.py)
 
 ## 复现入口
 

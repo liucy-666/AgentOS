@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentOS 实测 · τ-bench Retail</title>
+<style>
+:root{--ink:#0d2936;--muted:#526775;--bg:#f5f7f5;--line:#d5dedc;--teal:#007662;--orange:#b95218;--light:#e4f3ed}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1050px,94%);margin:0 auto 52px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{margin-top:24px;border-bottom:1px solid var(--line);padding-bottom:14px;font-weight:700}
+.brand{font-size:21px;letter-spacing:-.7px;display:flex;gap:10px;align-items:center}
+.brand:before{content:"";height:19px;width:19px;border:5px solid var(--teal);border-right-color:transparent;border-radius:50%;transform:rotate(-35deg)}
+small,label,.sub{color:var(--muted);font-size:13px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,3.2vw,40px);line-height:1.28;letter-spacing:-.9px;margin:27px 0 9px}
+h2{font-size:21px;font-weight:650}p{color:var(--muted)}
+section{margin:22px 0;padding:24px 26px 20px;border:1px solid var(--line);border-radius:13px;background:white}
+.num{font:600 12px/1.3 Consolas,monospace;color:var(--teal);letter-spacing:1.5px;margin-right:12px}
+.tag{font-size:13px;font-weight:600;color:var(--teal);padding:5px 11px;border-radius:6px;background:var(--light)}
+.buttons{display:inline-flex;background:var(--bg);padding:3px;border:1px solid var(--line);border-radius:8px}
+button,select{font:600 14px "Segoe UI","Microsoft YaHei",sans-serif;padding:7px 13px;border:0;border-radius:5px;color:var(--ink);cursor:pointer}
+button{background:none}button[aria-pressed=true]{background:var(--ink);color:white}
+button:hover{outline:1px solid var(--teal)}select{background:white;border:1px solid var(--line)}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;margin:11px 0 8px}
+td,th{padding:9px 12px;text-align:right;border-bottom:1px solid #e4e9e7}
+td:first-child,th:first-child{text-align:left}th{font-size:13px;color:var(--muted);font-weight:500}
+tr.highlight{background:var(--light);color:#00574a;font-weight:700}
+.note{margin-top:10px;font-size:14px;color:var(--ink)}
+#legend{margin:16px 0 9px;display:flex;align-items:center;gap:20px;font-size:13px;flex-wrap:wrap}
+.dot{display:inline-block;border-radius:50%;background:var(--teal);height:11px;width:11px;margin-right:6px}
+.square{border-radius:1px;background:var(--orange)}
+.graph{overflow:auto}.plot{min-width:550px}
+.plotline{display:grid;align-items:center;grid-template-columns:155px 1fr 74px 74px;gap:10px;min-height:35px;border-bottom:1px solid #edf1ef;padding:0 6px}
+.plotline strong{text-align:right;font-weight:600}.plotline strong:nth-of-type(1){color:var(--teal)}.plotline strong:nth-of-type(2){color:var(--orange)}
+.plotline.focus{background:var(--light);font-weight:700}
+.track{position:relative;height:34px;background:linear-gradient(90deg,#e0e6e3 1px,transparent 1px) left / 25% 100%;border-right:1px solid #e0e6e3}
+.track i{position:absolute;top:50%;transform:translate(-50%,-50%)}.track .square{top:66%}.track i:not(.square){top:34%}
+.track:before{content:"";position:absolute;background:#aabbb7;height:2px;top:50%;left:var(--a);width:var(--b);transform:rotate(0deg)}
+.plotline.axis{font-size:12px;color:var(--muted);border:none;min-height:24px}
+.axis div{display:flex;justify-content:space-between}.axis span{text-align:right}
+#task{min-width:98px}#detail{font-size:14px;margin-top:14px;color:var(--ink)}
+a{color:var(--teal)}summary{font-weight:600;cursor:pointer}details{margin-top:14px}
+footer{font-size:13px;color:var(--muted)}.warn{color:#964613}
+@media(max-width:650px){section{padding:16px 12px}td,th{padding:8px}header small{display:none}.row{gap:10px}h2{font-size:18px}.tag{font-size:12px}#legend{gap:10px}}
+@media(max-width:580px){
+ .plot{min-width:0}.plotline{grid-template-columns:95px 1fr 48px 48px;gap:6px;padding:0;font-size:12px}
+ .plotline.axis{font-size:11px}.track .dot{width:9px;height:9px}.track:before{top:49%}
+ .axis div span:nth-child(even){visibility:hidden}.axis div span{min-width:0}
+ .wait thead{display:none}.wait tr{display:grid;grid-template-columns:1fr 1fr;gap:0 8px;padding:8px;border-bottom:1px solid var(--line)}
+ .wait td{display:flex;justify-content:space-between;align-items:baseline;border:0;padding:3px 0;font-size:13px}
+ .wait td:before{content:attr(data-title);color:var(--muted);font-size:11px;font-weight:400}
+ .wait td:first-child{font-weight:700;font-size:14px}.wait td:first-child:before{display:none}
+ #latencies td,#examples td,th{font-size:12px;padding:8px 4px}
+}
+@media print{section{break-inside:avoid}body{background:white}.plotline{min-height:30px}main{width:100%}}
+</style></head>
+<body><main>
+<header><div class="brand">AgentOS</div><small>系统评测　/　τ-bench Retail · trial 0</small><span class="tag">离线实测　115 个任务</span></header>
+<h1>一个 Worker 能否跑完双向协作？</h1>
+<p>同一条零售轨迹先由执行方重放，再由审核方核对数据库并回传结果。两方共享固定资源，等待策略决定谁占用 Worker。</p>
+<section><div class="row"><h2><span class="num">01</span>等待策略与交付</h2>
+<div class="buttons" id="workers"><button data-n="1">1 个 Worker</button><button data-n="2">2 个 Worker</button></div></div>
+<div class="table"><table class="wait"><thead><tr><th>等待策略</th><th>结果一致</th><th>成功 P95</th><th>失败 P95</th><th>启动次数¹</th><th>切换耗时¹</th></tr></thead><tbody id="peer"></tbody></table></div>
+<p id="takeaway" class="note" aria-live="polite"></p>
+<small>openEuler 24.03 LTS SP3 · 每次运行一个工作流 · FIFO · 接收超时 1 秒。¹ 每个工作流的中位数，切换耗时不含停放等待。</small></section>
+<section><div class="row"><h2><span class="num">02</span>同一工具链的七组对照</h2>
+<select id="metric" aria-label="选择指标"><option value="throughput">吞吐量 · 工作流/秒 ↑</option><option value="p95_ms">P95 延迟 · ms ↓</option><option value="p99_ms">P99 延迟 · ms ↓</option><option value="memory_peak_mib">内存峰值 · MiB ↓</option></select></div>
+<div id="legend"><span><i class="dot"></i>并发 1</span><span><i class="dot square"></i>并发 2</span><span class="sub">每组逐题结果与直接执行一致　115 / 115</span></div>
+<div class="graph"><div class="plot" id="plot" role="group" aria-label="比较两档并发下的测量值"></div></div>
+<p class="note" id="reading" aria-live="polite"></p>
+<small>Ubuntu 22.04 · WSL2 · 两阶段顺序依赖 · 2 核配额 · 768 MiB 硬限额 · 禁用交换。AIOS 仅运行原工具队列，框架均复用相同的沙箱工具。</small>
+</section>
+<section>
+<div class="row"><h2><span class="num">03</span>逐题核对</h2><label>零售任务编号　<select id="task"></select></label></div>
+<p id="detail"></p>
+<div class="table"><table><thead><tr><th>执行方式</th><th>并发 1 · ms</th><th>并发 2 · ms</th></tr></thead><tbody id="latencies"></tbody></table></div>
+<div class="table"><table><thead><tr><th>双向协作</th><th>1 个 Worker</th><th>2 个 Worker</th></tr></thead><tbody id="examples"></tbody></table></div>
+<small>上表是两阶段工具工作流，下表是双向消息工作流。下表同时给出耗时与实际启动次数。</small>
+</section>
+<section>
+<h2><span class="num">04</span>经典 CFS 内核对照</h2>
+<p class="note" id="cfs"></p>
+<small>Ubuntu 5.15.0-208-generic · 独立无网虚拟机 · 2 个并发工作流。两组都使用内核公平调度和 cgroup v2。</small>
+<details open><summary>怎样读这些数字</summary><p class="note" id="scope"></p>
+<p class="note">仅回放公开的历史调用，没有重新调用模型。P95 为这一次运行中成功任务按耗时排序后的第 95 百分位。各平台分别比较，各面板的绝对值不能直接相减。</p></details>
+</section>
+<footer>AgentOS · <a href="https://github.com/sierra-research/tau-bench">τ-bench 官方数据</a>　·　基础数据已嵌入本页，无需网络或模型密钥。</footer>
+</main>
+<script>
+const data=/*RESULTS*/;
+const $=id=>document.getElementById(id), fmt=(n,k=1)=>n==null?"—":n.toFixed(k);
+const ms=n=>n==null?"—":fmt(n)+" ms";
+const names={"linux":"Linux 直接执行","langgraph":"LangGraph","autogen":"AutoGen Core","crewai":"CrewAI Flow","aios-fifo":"AIOS FIFO","aios-rr":"AIOS RR","agentos":"AgentOS"};
+const modes={"block":"阻塞等待","always":"每次让出","on-demand":"按需让出"};
+const row=(a,focus=false)=>'<tr class="'+(focus?'highlight':'')+'">'+a.map((v,i)=>'<td data-title="'+(a.length===6?["","结果一致","成功 P95","失败 P95","启动次数¹","切换耗时¹"][i]:"")+'">'+v+'</td>').join('')+'</tr>';
+const get=(name,n)=>data.runs.find(r=>r.engine===name&&r.slots===n);
+const policy=(name,n)=>data.peer.find(r=>r.policy===name&&r.workers===n);
+function drawPeer(n){
+ for(const b of $('workers').children)b.setAttribute("aria-pressed",+b.dataset.n===n);
+ $('peer').innerHTML=Object.keys(modes).map(k=>{
+  const c=policy(k,n);return row([modes[k],c.delivered+" / "+c.offered,ms(c.p95_ms),ms(c.failed_p95_ms),c.median_starts,ms(c.median_switch_ms)],k==="on-demand")}).join("");
+ const a=policy("always",n),d=policy("on-demand",n),b=policy("block",n);
+ $('takeaway').textContent=n===1?"阻塞等待交付 "+b.delivered+" 份，按需让出交付 "+d.delivered+" 份。等待审核时，执行方退出，审核方得以占用唯一的 Worker。":"按需让出相对每次让出，启动次数中位数从 "+a.median_starts+" 次变为 "+d.median_starts+" 次，成功 P95 从 "+ms(a.p95_ms)+" 变为 "+ms(d.p95_ms)+"。";
+ if(n===2 && a.p95_ms && d.p95_ms<a.p95_ms && d.p95_ms!=null) $("takeaway").textContent+="降幅为 "+fmt((1-d.p95_ms/a.p95_ms)*100)+"%。";
+}
+function plot(){
+ const key=$("metric").value, digits=key==="throughput"?2:1;
+ const max=Math.max(...data.runs.map(r=>r[key])), step=max>100?Math.ceil(max/40)*10:Math.ceil(max/4), cap=4*step;
+ let html='<div class="plotline axis">执行方式<div>'+[0,1,2,3,4].map(i=>'<span>'+i*step+'</span>').join("")+'</div><span>并发 1</span><span>并发 2</span></div>';
+ for (const k in names){
+  const v=[1,2].map(n=>get(k,n)[key]), pos=v.map(n=>100*n/cap);
+  html+='<div class="plotline '+(k==="agentos"?"focus":"")+'">'+names[k]+'<div class="track" style="--a:'+Math.min(...pos)+'%;--b:'+Math.abs(pos[1]-pos[0])+'%"><i class="dot" style="left:'+pos[0]+'%"></i><i class="dot square" style="left:'+pos[1]+'%"></i></div><strong>'+fmt(v[0],digits)+'</strong><strong>'+fmt(v[1],digits)+'</strong></div>';
+ }
+ $("plot").innerHTML=html;
+ const direct=get("linux",2).throughput, os=get("agentos",2).throughput, fifo=get("aios-fifo",2).throughput;
+ $("reading").textContent=({throughput:"双并发下，每秒交付的工作流数分别为 Linux 直接执行 "+fmt(direct,2)+"、AgentOS "+fmt(os,2)+"、AIOS 单工具队列 FIFO "+fmt(fifo,2)+"。",p95_ms:"AgentOS 为每个角色启动独立进程。双并发时，AIOS 工具队列仍由单线程逐项执行。",p99_ms:"每组仅 115 条轨迹，P99 由第二慢的观测决定，容易受首次调用影响。",memory_peak_mib:"统计整个 cgroup 的 memory.peak，包含框架初始化、执行进程和计入该组的文件缓存。"})[key];
+}
+function task(){
+ const i=+$("task").value;
+ $("detail").textContent="历史调用 "+data.calls[i]+" 次。重放终态与参考动作"+(data.states[i]?"一致":"不同")+"。七种执行路径的结果摘要逐题一致。";
+ $("latencies").innerHTML=Object.keys(names).map(k=>row([names[k],...[1,2].map(n=>fmt(get(k,n).latencies[i]))],k==="agentos")).join("");
+ $("examples").innerHTML=Object.keys(modes).map(k=>row([modes[k],...[1,2].map(n=>{const [time,launches,ok]=policy(k,n).timings[i];return (ok?"完成":'<span class="warn">失败</span>')+" · "+ms(time)+" · "+launches+" 次"})],k==="on-demand")).join("");
+}
+$("cfs").textContent="Linux 直接执行和 AgentOS 各交付 115 份一致结果，吞吐分别为 "+data.cfs.map(v=>fmt(v[0],2)).join(" 和 ")+" 个工作流/秒，成功 P95 分别为 "+data.cfs.map(v=>ms(v[1])).join(" 和 ")+"。";
+$("scope").textContent="每条路径执行相同的历史工具调用。共 "+data.calls.reduce((a,b)=>a+b,0)+" 次，其中 "+data.observations+" 次输出与历史记录逐字节一致。"+data.matches+" 条重放轨迹达到参考数据库终态。交付一致性与模型解题正确率是两个指标。";
+for(const b of $('workers').children)b.onclick=()=>drawPeer(+b.dataset.n);
+for(let i=0;i<data.calls.length;i++)$("task").add(new Option("#"+String(i).padStart(3,"0"),i));
+$("metric").onchange=plot;$("task").onchange=task;drawPeer(1);plot();task();
+</script></body></html>

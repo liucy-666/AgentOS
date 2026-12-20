@@ -9,7 +9,7 @@ import time
 from ._example_labels import normalize_label
 from .model import MODEL_OPERATIONS
 from .repository import repository_feedback, repository_plan, repository_propose, repository_verify
-from .sandbox import sandbox
+from .sandbox import sandbox, tool
 
 
 def control(result=None, spawn=None):
@@ -57,18 +57,56 @@ def peer_exchange(request, chunks):
     steps = request["args"]["steps"]
     if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
         raise ValueError("peer_exchange expects 1 to 32 steps")
-    received = []
-    for step in steps:
-        action, name = step["action"], step["channel"]
+    progress = request.get("peer_progress")
+    start = progress["step"] if progress else 0
+    received = progress["received"] if progress else []
+    tool_result = progress.get("tool_result") if progress else None
+    for index in range(start, len(steps)):
+        step = steps[index]
+        action = step["action"]
         if action == "send":
-            request["peer"]("send", name, to=step["to"], value=step["value"])
+            if "from_tool" in step:
+                if tool_result is None:
+                    raise ValueError("peer send needs a preceding sandbox result")
+                value = {key: tool_result[key] for key in step["from_tool"]}
+            else:
+                value = step["value"]
+            request["peer"]("send", step["channel"], to=step["to"], value=value, step=index)
         elif action == "recv":
-            message = request["peer"]("recv", name, timeout=step.get("timeout", 2))
+            message = request["peer"]("recv", step["channel"], timeout=step.get("timeout", 2),
+                                      source=step.get("from"), step=index)
+            if "wait" in message:
+                return {"peer_wait": {**message["wait"], "step": index, "received": received,
+                                      "tool_result": tool_result}}
             if "expect" in step and message != step["expect"]:
                 raise ValueError("unexpected message from peer")
             received.append(message)
+        elif action == "tool":
+            args = dict(step["args"])
+            dependencies = {}
+            if step.get("from_peer"):
+                if not received:
+                    raise ValueError("tool needs a preceding peer message")
+                message = received[-1]
+                dependencies[message["sender"]] = message["value"]
+            tool_result = tool({**request, "args": args, "dependencies": dependencies}, chunks)["result"]
+        elif action == "sandbox":
+            args = dict(step["args"])
+            if step.get("patch_from_peer"):
+                if args.get("action") != "replace_and_exec" or not received:
+                    raise ValueError("applying a peer patch requires a received message and replace_and_exec")
+                patch = received[-1]["value"]
+                args.update(old=patch["old"], new=patch["new"])
+            tool_result = sandbox({"args": args, "sandbox_enabled": request["sandbox_enabled"]}, chunks)["result"]
+            returncode = tool_result.get("returncode")
+            request["emit"]("progress", {"kind": "peer_tool", "step": index, "returncode": returncode,
+                                         "sandbox_ms": tool_result["sandbox_ms"]})
+            if "expect_returncode" in step and returncode != step["expect_returncode"]:
+                raise ValueError(f"unexpected sandbox exit code {returncode}: {tool_result.get('output', '')[-500:]}")
         else:
-            raise ValueError("peer_exchange step must send or receive")
+            raise ValueError("peer_exchange step must send, receive or run a tool")
+        if action in ("sandbox", "tool") and request.get("durable_peer"):
+            request["peer"]("checkpoint", None, step=index, tool_result=tool_result)
     return control({"received": received})
 
 
@@ -131,7 +169,7 @@ def integrate(request, chunks):
 
 
 OPERATIONS = {operation.__name__: operation for operation in (
-    read_context, sleep, crash_once, crash, cpu_bound, memory_probe, spawn, peer_exchange,
+    read_context, sleep, crash_once, crash, cpu_bound, memory_probe, spawn, peer_exchange, tool,
     plan, analyze, propose, verify, integrate, sandbox,
     repository_plan, repository_feedback, repository_propose, repository_verify,
 )}
