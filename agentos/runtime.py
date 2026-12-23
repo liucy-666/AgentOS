@@ -30,6 +30,14 @@ TRANSITIONS = {
 }
 
 
+def resolve_peer_wait(policy, peer_wait, yield_on_receive=False):
+    if peer_wait is not None:
+        return peer_wait
+    if yield_on_receive:
+        return "always"
+    return "on-demand" if policy == "adaptive" else "block"
+
+
 @dataclass(frozen=True)
 class Task:
     id: str
@@ -209,11 +217,31 @@ def validate_workflow(workflow, memory_mib):
     for spec in specs:
         if spec.op != "peer_exchange":
             continue
+        has_tool_result = False
         for step in spec.args["steps"]:
-            if step["action"] == "recv" and "from" in step:
+            action = step["action"]
+            if action in ("tool", "sandbox"):
+                has_tool_result = True
+                continue
+            channel = step.get("channel")
+            peers = members.get(channel, ()) if isinstance(channel, str) else ()
+            if spec.id not in peers:
+                raise ValueError(f"{spec.id}: task is not a member of the requested channel")
+            if action == "send":
+                target = step.get("to")
+                if not isinstance(target, str) or target == spec.id or target not in peers:
+                    raise ValueError(f"{spec.id}: recipient must be another channel member")
+                if "from_tool" in step:
+                    fields = step["from_tool"]
+                    if not isinstance(fields, list) or not fields or any(not isinstance(f, str) or not f for f in fields):
+                        raise ValueError(f"{spec.id}: send from_tool must be a nonempty list of field names")
+                    if not has_tool_result:
+                        raise ValueError(f"{spec.id}: peer send needs a preceding tool or sandbox result")
+                elif "value" not in step:
+                    raise ValueError(f"{spec.id}: send step requires value or from_tool")
+            elif "from" in step:
                 source = step["from"]
-                if (not isinstance(source, str) or source == spec.id or not isinstance(step.get("channel"), str)
-                        or not {source, spec.id} <= members.get(step["channel"], set())):
+                if not isinstance(source, str) or source == spec.id or source not in peers:
                     raise ValueError(f"{spec.id}: receive source must be another channel member")
 
 
@@ -295,8 +323,7 @@ class Runtime:
         self.cgroups = Cgroups(cgroup_root)
         self.store = ContextStore(compress=compress)
         self.mailboxes = Mailboxes([], ())
-        default_wait = "on-demand" if policy == "adaptive" else "block"
-        self.peer_wait = peer_wait if peer_wait is not None else ("always" if yield_on_receive else default_wait)
+        self.peer_wait = resolve_peer_wait(policy, peer_wait, yield_on_receive)
         if self.peer_wait not in PEER_WAIT_POLICIES:
             raise ValueError("unknown peer wait policy")
         self.agents = {}

@@ -121,7 +121,9 @@ def replay(path):
 def show_tree(agents, parent=None, depth=0):
     for agent in agents.values():
         if agent["parent"] == parent:
-            print(f"{'  ' * depth}{agent['id']} [{agent['state']}]")
+            deps = agent.get("deps") or []
+            suffix = f" (deps: {', '.join(deps)})" if deps else ""
+            print(f"{'  ' * depth}{agent['id']} [{agent['state']}]{suffix}")
             show_tree(agents, agent["id"], depth + 1)
 
 
@@ -146,13 +148,13 @@ def main():
                 tasks, context = goal_workflow(args)
             with args.events.open("x", encoding="utf-8") if args.events else nullcontext() as log:
                 journal = Journal(log, live=args.live)
-                peer_wait = args.peer_wait if args.command == "run" else "block"
+                peer_wait = args.peer_wait if args.command == "run" else None
                 runtime = Runtime(journal, workers=args.workers, memory_mib=args.memory_mib,
                                   model_slots=args.model_slots, policy=args.policy,
                                   compress=not args.no_compression, cgroup_root=args.cgroup_root,
                                   pressure_threshold=args.memory_pressure, peer_wait=peer_wait)
                 workflow = str(args.workflow) if args.command == "run" else None
-                journal.emit("run", workflow=workflow, system=doctor(), policy=args.policy,
+                journal.emit("run", workflow=workflow, system=doctor(args.cgroup_root), policy=args.policy,
                              workers=args.workers, memory_mib=args.memory_mib, model_slots=args.model_slots,
                              peer_wait=runtime.peer_wait,
                              cgroup_root=str(args.cgroup_root) if args.cgroup_root else None)

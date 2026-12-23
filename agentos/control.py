@@ -38,7 +38,9 @@ def project_checks(directory, tests):
 def tree(agents, parent=None, depth=0):
     for agent in agents:
         if agent["parent"] == parent:
-            print(f"{'  ' * depth}{agent['id']} [{agent['state']}]")
+            deps = agent.get("spec", {}).get("deps") or agent.get("deps") or []
+            suffix = f" (deps: {', '.join(deps)})" if deps else ""
+            print(f"{'  ' * depth}{agent['id']} [{agent['state']}]{suffix}")
             tree(agents, agent["id"], depth + 1)
 
 
@@ -108,8 +110,6 @@ def main():
     request = vars(args).copy()
     client = Client(request.pop("socket"))
     op = request.pop("op")
-    if "policy" in request and request.get("peer_wait") is None:
-        request["peer_wait"] = "on-demand" if args.policy == "adaptive" else "block"
     key = request.get("workflow_id")
     try:
         if op == "top":

@@ -66,11 +66,11 @@ python3 -m agentos pstree goal.jsonl
 
 使用 DeepSeek 官方服务时，API 前缀为 `https://api.deepseek.com`，模型名可填 `deepseek-flash`。
 
-规划 Agent 生成一到四个分支及其依赖。运行时为每个分支启动独立 Worker，只向该 Worker 传递它引用的上下文块。分支分别回传结论、原文证据和待确认事项，Worker 会核对每条引文是否出现在对应的上下文块里。最后一个 Agent 汇总分支结果，输出到终端。执行限额沿用运行时的资源管理机制。`--context-file` 可重复指定，接受合计不超过 64 KiB 的 UTF-8 文本。目标和所选上下文会发送到配置的模型服务。
+规划 Agent 生成一到四个分支及其依赖。运行时为每个分支启动独立 Worker，只向该 Worker 传递它引用的上下文块。分支分别回传结论、原文证据和待确认事项，Worker 会核对每条引文是否出现在对应的上下文块里。最后一个 Agent 汇总分支结果，输出到终端。执行限额沿用运行时的资源管理机制。`--context-file` 可重复指定（最多 128 个文件），合计不超过 64 KiB UTF-8 文本（含每个文件自动附加的 `File: <文件名>\n` 头部）。目标和所选上下文会发送到配置的模型服务。
 
 自定义 JSON 工作流也可以使用 `model` 和 `delegate` 操作，通过 `args.goal` 指定目标。这两种操作都计入 `--model-slots`。`model` 读取分配的文本块和依赖结果，返回文本。`delegate` 进一步生成依赖图。任务可用 `context_indices` 选择继承的块，索引从 0 开始，空列表表示不接收继承块。
 
-`delegate` 派生的分支及汇总任务继承父任务的 CPU、内存、超时和重试设置，每个任务独立执行限额。规划和分支报告优先请求 JSON 模式。若模型端点明确拒绝 `response_format`，运行时去掉该参数重新请求一次，再校验 JSON 输出。
+`delegate` 派生的分支及汇总任务继承父任务的 CPU、内存、超时和重试设置，每个任务独立执行限额。通用 `spawn` 派生任务则按运行时全局准入预算校验各自声明的资源上限。规划和分支报告优先请求 JSON 模式。若模型端点明确拒绝 `response_format`，运行时去掉该参数重新请求一次，再校验 JSON 输出。
 
 ## openEuler 容器验收
 
@@ -128,12 +128,18 @@ python3 -m benchmarks.context_storage
 启动守护进程，再在另一个终端提交演示。Coder 会发送方案，Reviewer 回传评审意见，Coder 随后补交例子。两个任务的 Worker 在协作期间同时运行。
 
 ```bash
+# 终端一，保持前台运行
 agentosd --workers 2 --per-workflow-workers 2
-agentctl submit examples/peer_review.json --workers 2 --policy fifo
-agentctl watch <工作流ID>
 ```
 
-可用 `python3 -m agentos run examples/peer_review.json --workers 2 --policy fifo` 运行同一个演示。工作流在 `channels` 中声明同一工作流内的成员。在线提交会在写入 SQLite 前校验任务、依赖图、上下文和通道。守护进程支持 `--memory-pressure PERCENT` 和 `--no-compression`。前者设置感知策略使用的 CPU、内存和 I/O PSI 阈值。
+```bash
+# 终端二，激活相同环境后执行
+id=$(agentctl submit examples/peer_review.json --workers 2 --policy fifo --id-only)
+agentctl watch "$id"
+agentctl result "$id"
+```
+
+可用 `python3 -m agentos run examples/peer_review.json --workers 2 --policy fifo` 运行同一个演示。工作流在 `channels` 中声明同一工作流内的成员。在线提交会在写入 SQLite 前校验任务、依赖图、上下文以及 `peer_exchange` 通道成员与收发字段。守护进程支持 `--memory-pressure PERCENT` 和 `--no-compression`。前者设置感知策略使用的 CPU、内存和 I/O PSI 阈值。
 
 用同样的 1 个 Worker 和 96 MiB 调度预算可以对照两种接收方式。默认模式下 Coder 会等到超时。加上 `--yield-on-receive` 后，等待方保存进度并释放 Worker，两者可以交替完成。在线提交也接受这个开关。
 

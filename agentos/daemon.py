@@ -8,14 +8,14 @@ import json
 import os
 from pathlib import Path
 import signal
-import shutil
 import sqlite3
 import stat
 import time
 import uuid
 
 from .resources import Cgroups, delegated_service_root, doctor
-from .runtime import Capacity, Journal, PEER_WAIT_POLICIES, POLICIES, Runtime, TERMINAL, validate_workflow
+from .runtime import (Capacity, Journal, PEER_WAIT_POLICIES, POLICIES, Runtime, TERMINAL,
+                      resolve_peer_wait, validate_workflow)
 
 
 MAX_LINE = 64 * 1024 * 1024
@@ -45,6 +45,12 @@ def exclusive(path):
         raise ValueError(f"another AgentOS instance owns {path}") from error
 
 
+def normalize_wait_options(options):
+    # Old databases can store implicit defaults or the legacy boolean alias.
+    mode = resolve_peer_wait(options["policy"], options.get("peer_wait"), options.get("yield_on_receive"))
+    return {**options, "peer_wait": mode, "yield_on_receive": mode == "always"}
+
+
 class Database:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -72,18 +78,21 @@ class Database:
         if not row:
             return None
         previous = self.fetch(row["workflow_id"])
-        if json.loads(previous["workflow"]) != workflow or json.loads(previous["options"]) != options:
+        previous_options = normalize_wait_options(json.loads(previous["options"]))
+        if json.loads(previous["workflow"]) != workflow or previous_options != options:
             raise ValueError("request ID was already used for a different workflow or budget")
         return {"id": previous["id"], "status": previous["status"], "reused": True}
 
-    def submit(self, workflow, options, request_id=None):
+    @contextmanager
+    def submission(self, workflow, options, request_id=None):
         key = uuid.uuid4().hex[:16]
         with self.db:
             self.db.execute("INSERT INTO workflows VALUES (?, ?, 'QUEUED', ?, ?, NULL, NULL, NULL)",
                             (key, time.time(), dumps(workflow), dumps(options)))
             if request_id is not None:
                 self.db.execute("INSERT INTO submission_keys VALUES (?, ?)", (request_id, key))
-        return key
+            # Keep both inserts uncommitted until synchronous startup succeeds.
+            yield key
 
     def fetch(self, key):
         row = self.db.execute("SELECT * FROM workflows WHERE id=?", (key,)).fetchone()
@@ -164,8 +173,9 @@ class Service:
                           checkpoint=journal.checkpoint, backends=self.backends, token_budget=options.get("token_budget"),
                           used_tokens=(previous_usage[0] or 0) if previous_usage else 0,
                           yield_on_receive=options.get("yield_on_receive", False), peer_wait=options.get("peer_wait"))
+        loop = asyncio.get_running_loop()
+        job = loop.create_task(self.run(key, runtime, row, workflow, options))
         self.active[key] = runtime
-        job = asyncio.create_task(self.run(key, runtime, row, workflow, options))
         self.jobs[key] = job
         job.add_done_callback(lambda _: self.jobs.pop(key, None))
 
@@ -187,15 +197,15 @@ class Service:
         except (OSError, ValueError):
             model = None
         root = self.options.cgroup_root
-        sandbox = bool(root and shutil.which("bwrap") and
-                       "pids" in (root / "cgroup.subtree_control").read_text().split())
+        system = doctor(root)
+        sandbox = bool(root and system["cgroup_root"]["sandbox_ready"])
         active = self.capacity.active.values()
         return {"pid": os.getpid(), "active_workflows": len(self.active),
                 "workers": self.capacity.workers, "busy_workers": len(self.capacity.active),
                 "memory_mib": self.capacity.memory_mib, "reserved_mib": sum(a.memory_mib for a in active),
                 "model_slots": self.capacity.model_slots, "model": model, "sandbox_configured": sandbox,
                 "adaptive": self.capacity.adaptive.status if self.capacity.adaptive else None,
-                "system": doctor()}
+                "system": system}
 
     def top(self):
         from collections import Counter
@@ -287,12 +297,11 @@ class Service:
                 raise ValueError(f"{name} is outside the daemon capacity")
         if options["policy"] not in POLICIES:
             raise ValueError("unknown scheduling policy")
-        if options["policy"] == "adaptive" and options["peer_wait"] is None and not options["yield_on_receive"]:
-            options["peer_wait"] = "on-demand"
         if type(options["yield_on_receive"]) is not bool:
             raise ValueError("yield_on_receive must be a boolean")
         if options["peer_wait"] is not None and options["peer_wait"] not in PEER_WAIT_POLICIES:
             raise ValueError("unknown peer wait policy")
+        options = normalize_wait_options(options)
         for name in ("token_budget", "wall_seconds"):
             if options[name] is not None and (type(options[name]) is not int or options[name] < 1):
                 raise ValueError(f"{name} must be a positive integer")
@@ -307,8 +316,18 @@ class Service:
             return {"valid": True, "tasks": len(workflow["tasks"]), "options": options}
         if len(self.active) >= 128:
             raise ValueError("workflow submission queue is full")
-        key = self.db.submit(workflow, options, request_id)
-        self.start(key)
+        key = None
+        try:
+            with self.db.submission(workflow, options, request_id) as key:
+                self.start(key)
+        except Exception:
+            # A failed commit must also discard the job before the loop runs it.
+            if key is not None:
+                self.active.pop(key, None)
+                job = self.jobs.pop(key, None)
+                if job is not None:
+                    job.cancel()
+            raise
         return {"id": key, "status": "QUEUED"}
 
     def agents(self, key):
@@ -470,6 +489,8 @@ def main():
     try:
         if args.systemd:
             args.cgroup_root = delegated_service_root()
+        if args.cgroup_root is not None:
+            Cgroups(args.cgroup_root)
         asyncio.run(serve(args))
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.exit(2, f"agentosd: {error}\n")

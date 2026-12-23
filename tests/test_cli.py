@@ -135,6 +135,62 @@ class CliAcceptance(unittest.TestCase):
         self.assertEqual(summary["states"]["model"]["attempts"], 2)
         self.assertEqual(summary["states"]["tool"]["attempts"], 1)
 
+    def test_doctor_reports_bwrap_and_cgroup_root_capabilities(self):
+        fake_root = self.directory / "fake-cg"
+        fake_root.mkdir()
+        (fake_root / "cgroup.subtree_control").write_text("cpu memory pids\n", encoding="utf-8")
+        self.env = {**os.environ, "AGENTOS_CGROUP_ROOT": str(fake_root)}
+        info = json.loads(self.cli("doctor"))
+        self.assertIn("bwrap", info)
+        self.assertEqual(info["cgroup_root"]["path"], str(fake_root))
+        self.assertEqual(info["cgroup_root"]["subtree_controllers"], ["cpu", "memory", "pids"])
+
+    def test_pstree_annotates_static_dag_dependencies(self):
+        self.env = os.environ.copy()
+        flow = self.directory / "dag.json"
+        flow.write_text(json.dumps({"tasks": [
+            {"id": "root", "op": "sleep", "args": {"seconds": 0.01}},
+            {"id": "child", "op": "sleep", "deps": ["root"], "args": {"seconds": 0.01}},
+        ]}), encoding="utf-8")
+        self.cli("run", flow, "--events", self.events)
+        tree = self.cli("pstree", self.events)
+        self.assertIn("root [SUCCEEDED]", tree)
+        self.assertIn("child [SUCCEEDED] (deps: root)", tree)
+
+    def test_adaptive_goal_default_and_online_tree(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from agentos import __main__ as cli, control
+        from agentos.runtime import Runtime
+
+        output = StringIO()
+        with redirect_stdout(output):
+            control.tree([{"id": "child", "state": "READY", "parent": None, "spec": {"deps": ["a", "b"]}}])
+        self.assertIn("child [READY] (deps: a, b)", output.getvalue())
+
+        async def run(runtime, *args, **kwargs):
+            self.assertEqual(runtime.peer_wait, "on-demand")
+            return {"counts": {"SUCCEEDED": 1}, "states": {"planner.summary": {"result": {"text": "done"}}}}
+
+        with patch.object(sys, "argv", ["agentos", "goal", "test", "--policy", "adaptive"]), \
+                patch.object(cli, "model_settings"), patch.object(Runtime, "run", run), redirect_stdout(output):
+            self.assertEqual(cli.main(), 0)
+
+    def test_sandbox_child_tool_isolates_stderr_from_json_stdout(self):
+        from agentos.sandbox_child import run_command
+
+        work = self.directory
+        code = "import sys, json; print('debug warning', file=sys.stderr); print(json.dumps({'ok': True}))"
+        res = run_command([sys.executable, "-c", code], strict=True, separate_stderr=True, cwd=work)
+        self.assertEqual(res["returncode"], 0)
+        self.assertEqual(json.loads(res["output"]), {"ok": True})
+        self.assertIn("debug warning", res["stderr"])
+
+        overflow = "import sys; sys.stderr.write('x' * 30000); sys.stdout.write('y' * 30000)"
+        with self.assertRaisesRegex(ValueError, "48 KiB"):
+            run_command([sys.executable, "-c", overflow], strict=True, separate_stderr=True, cwd=work)
+
 
 if __name__ == "__main__":
     unittest.main()

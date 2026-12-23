@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import resource
+import shutil
 import uuid
 
 
@@ -106,9 +107,34 @@ class Cgroups:
             path.rmdir()
 
 
-def doctor():
+def subtree_controllers(root):
+    if not root:
+        return set()
+    try:
+        return set((Path(root) / "cgroup.subtree_control").read_text().split())
+    except OSError:
+        return set()
+
+
+def doctor(cgroup_root=None):
     release = Path("/etc/os-release")
     path = Path("/sys/fs/cgroup/cgroup.controllers")
+    bwrap = shutil.which("bwrap")
+    root = Path(cgroup_root) if cgroup_root else (
+        Path(os.environ["AGENTOS_CGROUP_ROOT"]) if os.environ.get("AGENTOS_CGROUP_ROOT") else None
+    )
+    root_info = None
+    if root is not None:
+        enabled = subtree_controllers(root)
+        exists = root.is_dir()
+        writable = exists and os.access(root, os.W_OK | os.X_OK)
+        root_info = {
+            "path": str(root),
+            "exists": exists,
+            "writable": writable,
+            "subtree_controllers": sorted(enabled),
+            "sandbox_ready": bool(bwrap and writable and {"cpu", "memory", "pids"} <= enabled),
+        }
     return {
         "os_release": dict(
             line.split("=", 1) for line in release.read_text().splitlines()
@@ -117,5 +143,7 @@ def doctor():
         "kernel": os.uname().release,
         "cgroup_v2": path.exists(),
         "controllers": path.read_text().split() if path.exists() else [],
+        "bwrap": bwrap,
+        "cgroup_root": root_info,
         "pressure_avg10": pressure(),
     }

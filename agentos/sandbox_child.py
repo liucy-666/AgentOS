@@ -5,6 +5,7 @@ from difflib import unified_diff
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import sys
@@ -21,19 +22,35 @@ def confined(name):
     return path
 
 
-def run_command(args, *, stdin=subprocess.DEVNULL, strict=False):
+def run_command(args, *, stdin=subprocess.DEVNULL, strict=False, separate_stderr=False, cwd=None):
     if not isinstance(args, list) or not args or any(not isinstance(part, str) or "\0" in part for part in args):
         raise ValueError("command must be a nonempty argv array")
-    output = bytearray()
-    with subprocess.Popen(args, cwd=WORK, stdin=stdin,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        while data := process.stdout.read(4096):
-            output.extend(data)
-            if strict and len(output) > 48 * 1024:
-                process.kill()
-                raise ValueError("tool response exceeds 48 KiB")
-            del output[:-48 * 1024]
-        return {"returncode": process.wait(), "output": output.decode("utf-8", errors="strict" if strict else "replace")}
+    output, errors = bytearray(), bytearray()
+    stderr = subprocess.PIPE if separate_stderr else subprocess.STDOUT
+    with subprocess.Popen(args, cwd=WORK if cwd is None else cwd, stdin=stdin,
+                          stdout=subprocess.PIPE, stderr=stderr) as process:
+        # Drain both pipes concurrently so a full diagnostic pipe cannot stall a tool.
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, output)
+            if separate_stderr:
+                selector.register(process.stderr, selectors.EVENT_READ, errors)
+            while selector.get_map():
+                for key, _ in selector.select():
+                    data = os.read(key.fd, 4096)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        continue
+                    key.data.extend(data)
+                    if strict and len(output) + len(errors) > 48 * 1024:
+                        process.kill()
+                        raise ValueError("tool response exceeds 48 KiB")
+                    if not strict:
+                        del key.data[:-48 * 1024]
+        code = process.wait()
+        result = {"returncode": code, "output": output.decode("utf-8", errors="strict" if strict and not code else "replace")}
+        if separate_stderr:
+            result["stderr"] = errors.decode("utf-8", errors="replace")
+        return result
 
 
 def dispatch(request):
@@ -44,9 +61,10 @@ def dispatch(request):
         with tempfile.TemporaryFile() as source:
             source.write(json.dumps(request["payload"], allow_nan=False).encode() + b"\n")
             source.seek(0)
-            result = run_command(request["argv"], stdin=source, strict=True)
+            result = run_command(request["argv"], stdin=source, strict=True, separate_stderr=True)
         if result["returncode"]:
-            raise ValueError(f"tool exited with code {result['returncode']}: {result['output'][-500:]}")
+            detail = (result.get("stderr") or result["output"])[-500:]
+            raise ValueError(f"tool exited with code {result['returncode']}: {detail}")
         value = json.loads(result["output"])
         if not isinstance(value, dict):
             raise ValueError("tool must print one JSON object")

@@ -298,11 +298,10 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertNotIn("value", sent[0])
         self.assertEqual(max(row["stored_payload_bytes"] for row in events if row["event"] == "context"), 65536)
 
-        other = self.submit([{"id": "intruder", "op": "peer_exchange", "args": {"steps": [
-            {"action": "send", "channel": "review", "to": "coder", "value": "outside"},
-        ]}}])
-        self.events(other)
-        self.assertIn("not a member", self.inspect(other, "intruder")["error"])
+        with self.assertRaisesRegex(ValueError, "not a member"):
+            self.submit([{"id": "intruder", "op": "peer_exchange", "args": {"steps": [
+                {"action": "send", "channel": "review", "to": "coder", "value": "outside"},
+            ]}}])
 
     def test_peer_receive_yields_single_worker_without_replaying_steps(self):
         workflow = json.loads((PROJECT / "examples/peer_review.json").read_text(encoding="utf-8"))
@@ -444,6 +443,108 @@ class DaemonAcceptance(unittest.TestCase):
         self.assertIn("sandbox response exceeds 1 MiB", self.inspect(key, "patch")["error"])
         path = next(row["cgroup_path"] for row in events if row["event"] == "worker_start")
         self.assertFalse(Path(path).exists())
+
+    def test_validate_rejects_invalid_peer_exchange_channels_and_recipients(self):
+        client = Client(self.socket)
+        base = json.loads((PROJECT / "examples/peer_review.json").read_text(encoding="utf-8"))
+
+        bad_channel = json.loads(json.dumps(base))
+        bad_channel["tasks"][0]["args"]["steps"][0]["channel"] = "nonexistent"
+        with self.assertRaisesRegex(ValueError, "not a member"):
+            client.validate(bad_channel)
+
+        bad_recipient = json.loads(json.dumps(base))
+        bad_recipient["tasks"][0]["args"]["steps"][0]["to"] = "ghost"
+        with self.assertRaisesRegex(ValueError, "another channel member"):
+            client.validate(bad_recipient)
+
+        missing_payload = json.loads(json.dumps(base))
+        missing_payload["tasks"][0]["args"]["steps"][0].pop("value")
+        with self.assertRaisesRegex(ValueError, "value or from_tool"):
+            client.validate(missing_payload)
+
+        bad_from_tool = json.loads(json.dumps(base))
+        bad_from_tool["tasks"][0]["args"]["steps"][0].pop("value")
+        bad_from_tool["tasks"][0]["args"]["steps"][0]["from_tool"] = ["output"]
+        with self.assertRaisesRegex(ValueError, "preceding tool or sandbox"):
+            client.validate(bad_from_tool)
+
+        bad_recv = json.loads(json.dumps(base))
+        bad_recv["tasks"][0]["args"]["steps"][1]["channel"] = "wrong_channel"
+        with self.assertRaisesRegex(ValueError, "not a member"):
+            client.validate(bad_recv)
+
+    def test_cli_and_sdk_idempotent_submission_share_normalized_peer_wait(self):
+        client = Client(self.socket)
+        workflow = {"tasks": [{"id": "a", "op": "sleep", "args": {"seconds": 0.05}}]}
+
+        for policy, flags, options in (
+            ("aware", [], {"peer_wait": "block"}),
+            ("fifo", ["--yield-on-receive"], {"yield_on_receive": True}),
+            ("adaptive", [], {"peer_wait": "on-demand"}),
+        ):
+            with self.subTest(policy=policy):
+                first = client.submit(workflow, policy=policy, request_id=policy, **options)
+                output = subprocess.check_output(
+                    [sys.executable, "-B", "-m", "agentos.control", "--socket", self.socket,
+                     "submit", "-", "--request-id", policy, "--policy", policy, *flags],
+                    cwd=PROJECT, input=json.dumps(workflow), text=True, timeout=10)
+                second = json.loads(output)
+                self.assertEqual(first, second["id"])
+                self.assertTrue(second["reused"])
+
+
+class SubmissionChecks(unittest.TestCase):
+    def test_incomplete_cgroup_root_rejected_at_startup_and_submit_rolls_back_on_start_failure(self):
+        from types import SimpleNamespace
+        from agentos.daemon import Database, Service
+
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        bad_cgroup = Path(self.directory.name) / "bad-cgroup"
+        bad_cgroup.mkdir()
+        (bad_cgroup / "cgroup.subtree_control").write_text("pids\n", encoding="utf-8")
+
+        startup = subprocess.run(
+            [sys.executable, "-B", "-m", "agentos.daemon",
+             "--socket", str(Path(self.directory.name) / "bad.sock"),
+             "--database", str(Path(self.directory.name) / "bad.sqlite3"),
+             "--cgroup-root", str(bad_cgroup)],
+            cwd=PROJECT, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(startup.returncode, 2)
+        self.assertIn("cpu and memory", startup.stderr)
+
+        db = Database(":memory:")
+        self.addCleanup(db.db.close)
+        opts = SimpleNamespace(workers=2, per_workflow_workers=1, model_slots=1, memory_mib=256,
+                               memory_pressure=10.0, no_compression=True, cgroup_root=bad_cgroup)
+        service = Service(db, opts)
+        self.assertFalse(service.status()["sandbox_configured"])
+        with self.assertRaisesRegex(ValueError, "cpu and memory"):
+            service.submit({"workflow": {"tasks": [{"id": "a", "op": "sleep"}]}, "request_id": "rollback-1"})
+        self.assertEqual(db.db.execute("SELECT COUNT(*) FROM workflows").fetchone()[0], 0)
+        self.assertEqual(db.db.execute("SELECT COUNT(*) FROM submission_keys").fetchone()[0], 0)
+
+        opts.cgroup_root = Path(self.directory.name) / "missing-cgroup"
+        self.assertFalse(service.status()["sandbox_configured"])
+
+    def test_legacy_wait_options_and_conflicting_retries(self):
+        from agentos.daemon import Database, normalize_wait_options
+
+        db = Database(":memory:")
+        self.addCleanup(db.db.close)
+        workflow = {"tasks": [{"id": "a", "op": "read_context"}]}
+        for mode, peer, legacy in (("block", None, False), ("always", "always", False),
+                                   ("always", None, True)):
+            old = dict(policy="aware", peer_wait=peer, yield_on_receive=legacy)
+            request_id = str(old)
+            with db.submission(workflow, old, request_id) as key:
+                pass
+            options = normalize_wait_options(dict(policy="aware", peer_wait=mode))
+            self.assertEqual(db.prior_submission(request_id, workflow, options)["id"], key)
+            with self.assertRaisesRegex(ValueError, "different workflow or budget"):
+                db.prior_submission(request_id, workflow, dict(options, workers=2))
 
 
 if __name__ == "__main__":
