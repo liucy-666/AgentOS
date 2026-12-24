@@ -8,7 +8,12 @@ trap 'rmdir "$root"' EXIT
 echo '+cpu +memory +pids' > "$root/cgroup.subtree_control"
 export AGENTOS_CGROUP_ROOT="$root"
 make -s all
-build/agentos doctor
+diagnostics=$(build/agentos doctor)
+printf '%s\n' "$diagnostics"
+jq -e --arg root "$root" '
+  .cgroup_v2 and .cgroup_root.path==$root and .cgroup_root.exists and .cgroup_root.writable
+  and (.cgroup_root.subtree_controllers | contains(["cpu","memory","pids"]))
+  and (.cgroup_root.sandbox_ready==.bwrap_available) and (.sandbox_configured==.cgroup_root.sandbox_ready)' <<< "$diagnostics"
 work=$(mktemp -d)
 trap 'rm -f "$work/events" "$work/summary"; rmdir "$work" "$root"' EXIT
 rc=0

@@ -51,9 +51,12 @@ id=$(build/agentctl submit examples/peer_review.json --workers 1 --policy adapti
 build/agentctl watch "$id"
 build/agentctl result "$id"
 build/agentctl top --once
+build/agentctl top --json | jq .status.system
 ```
 
 服务按用户保存事件、任务状态和消息。停止后，使用同一数据库重启即可恢复未完成的工作流。配置位置和恢复语义见[使用指南](docs/user-guide.md)。
+
+也可以从 C 程序直接提交工作流。启动服务后运行 `build/client-demo`，查看返回的任务状态。见[客户端示例](examples/client.c)和[编译与调用说明](docs/user-guide.md#c-客户端)。
 
 ## 构建产物
 
@@ -62,11 +65,12 @@ build/agentctl top --once
 | `build/agentos` | 本地运行、目标规划、环境诊断和日志回放 |
 | `build/agentosd` | 常驻服务、共享资源和检查点 |
 | `build/agentctl` | 在线提交、查询、暂停、恢复和取消 |
+| `build/libagentos.a`、`include/agentos_client.h` | 同步 C 客户端，支持提交、等待、取消和事件回调 |
 | `build/text-review` | 独立文本去重程序和 JSON 工具示例 |
 | `build/agentbench` | 调度、上下文、修复和公开数据回放基准 |
 | `build/agentreport` | 将基准结果转换为 CSV 或 HTML |
 
-可用 `make install PREFIX="$HOME/.local"` 安装到当前用户的 `~/.local/bin`。前三个入口共享同一个二进制文件。运行时、测试、基准程序和示例工具使用 C，构建及验收脚本使用 Make、Bash 和 PowerShell。JSON 库及授权见 [vendor/cJSON](vendor/cJSON)。
+可用 `make install PREFIX="$HOME/.local"` 将命令、客户端头文件和静态库分别安装到 `~/.local` 下的 `bin`、`include` 和 `lib`。前三个入口共享同一个二进制文件。运行时、测试、基准程序和示例工具使用 C，构建及验收脚本使用 Make、Bash 和 PowerShell。JSON 库及授权见 [vendor/cJSON](vendor/cJSON)。
 
 ## 选择下一步
 

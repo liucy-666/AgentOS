@@ -8,15 +8,19 @@ COMMON = build/json.o build/cJSON.o
 TRACES = benchmarks/trace.c benchmarks/telecom.c benchmarks/retail.c benchmarks/trace.h
 RUNTIME = $(COMMON) $(addprefix build/,context.o validate.o runtime.o resources.o peer.o worker.o operations.o model.o sandbox.o tool_output.o repository.o cli.o)
 PROGRAMS = build/agentos build/agentosd build/agentctl build/text-review build/agentbench build/agentreport
-all: $(PROGRAMS)
+all: $(PROGRAMS) build/libagentos.a build/client-demo
 
 build:
 	mkdir -p $@
-build/%.o: src/%.c include/agentos.h vendor/cJSON/cJSON.h | build
+build/%.o: src/%.c include/agentos.h include/agentos_client.h vendor/cJSON/cJSON.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 build/cJSON.o: vendor/cJSON/cJSON.c vendor/cJSON/cJSON.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-build/agentos: build/main.o build/daemon.o build/control.o $(RUNTIME)
+build/libagentos.a: build/client.o $(COMMON)
+	$(AR) rcs $@ $^
+build/client-demo: examples/client.c build/libagentos.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
+build/agentos: build/main.o build/daemon.o build/control.o build/client.o $(RUNTIME)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 build/agentosd build/agentctl: build/agentos
 	ln -sf agentos $@
@@ -26,7 +30,7 @@ build/test-runtime: tests/runtime.c $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-tools: tests/tools.c $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
-build/test-integration: tests/integration.c $(COMMON)
+build/test-integration: tests/integration.c build/libagentos.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-traces: tests/traces.c $(TRACES) $(RUNTIME)
 	$(CC) $(CPPFLAGS) -Ibenchmarks $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
@@ -60,7 +64,9 @@ traces: all
 	build/agentbench retail --concurrency 2
 	build/agentbench retail --trial 1 --concurrency 2
 install: all
-	install -d $(DESTDIR)$(PREFIX)/bin
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include
+	install -m 644 build/libagentos.a $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 include/agentos_client.h $(DESTDIR)$(PREFIX)/include/
 	install -m 755 build/agentos build/agentbench build/agentreport build/text-review $(DESTDIR)$(PREFIX)/bin/
 	ln -sf agentos $(DESTDIR)$(PREFIX)/bin/agentosd
 	ln -sf agentos $(DESTDIR)$(PREFIX)/bin/agentctl

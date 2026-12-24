@@ -82,17 +82,38 @@ build/agentctl pstree "$id"
 
 | 命令 | 作用 |
 | --- | --- |
-| `status`、`top --once`、`ps [ID]` | 查看服务、资源和工作流或任务列表。终端上的 `top` 可持续刷新 |
+| `status`、`top --once`、`ps [ID]` | 查看服务、资源和工作流或任务列表。终端上的 `top` 持续刷新表格。脚本请用 `top --json` 读取单次快照 |
 | `validate FILE`、`submit FILE`、`run FILE` | 仅校验、提交后立即返回、提交并等待。可用 `-` 输入工作流 |
 | `watch ID --after N`、`result ID`、`wait ID --timeout N` | 从指定序号之后追踪事件、立即查询结果、最多等待 N 秒 |
 | `pstree ID`、`inspect ID TASK` | 查父子关系和节点详情。失败任务也可查询，详情包含 `error` |
 | `pause ID TASK`、`resume ID TASK` | 暂停或恢复活动任务。暂停进程会继续占用已预留资源 |
 | `reprioritize ID TASK N`、`kill ID TASK`、`cancel ID` | 调整优先级、取消单个任务、取消整个工作流 |
-| `check DIR` | 在独立副本中分别运行 `make all` 和 `make test`，需要可用沙箱 |
+| `check DIR [--tests RELDIR]` | 在独立的沙箱副本中分别运行 `make all` 和 `make test`。指定测试目录时第二条命令改为 `make -C RELDIR test`，目录须在工作区内并提供 `test` 目标 |
 
 控制套接字默认使用 `$XDG_RUNTIME_DIR/agentos/control.sock`。没有这个环境变量时，使用状态目录 `${XDG_STATE_HOME:-$HOME/.local/state}/agentos`。数据库位于状态目录的 `checkpoints-c.sqlite3`，与旧版数据库分开，不自动导入旧记录。自定义路径使用 `agentosd --socket PATH --database PATH`。直接父目录须由当前用户所有且仅本人可访问，建议权限 `0700`。客户端写成 `agentctl --socket PATH status`。
 
 正常执行返回 0。工作流失败或取消返回 1，无效输入或请求失败返回 2，`result` 在工作流运行中返回 3。`wait` 超时返回 124，后台工作继续运行。详见[恢复语义](architecture.md)。
+
+### 诊断和提交重试
+
+`agentctl status` 的 `system` 字段采用 `agentos doctor` 的结构。前者反映服务进程的配置，后者反映当前终端的配置。`model` 是模型名称，`bwrap` 是主机上的可执行文件路径，未配置时分别为 `null`。布尔判断可读 `model_configured` 和 `bwrap_available`。委派目录的详情在 `cgroup_root` 对象中，未指定时为 `null`。需要路径字符串时读取 `cgroup_root_path`。诊断包括系统版本、内核、控制器和 CPU、内存、I/O 的十秒压力读数。
+
+`submit FILE --request-id KEY` 重发相同工作流和选项时返回原 ID、当前状态和 `reused: true`。使用同一键提交不同内容会报冲突。需要识别重试时省略 `--id-only`。
+
+### C 客户端
+
+`make` 会生成静态库和[最小示例](../examples/client.c)。另一个程序可直接包含 [agentos_client.h](../include/agentos_client.h)，在仓库根目录编译并连接当前用户的服务。
+
+```bash
+cc -std=c11 -Iinclude examples/client.c build/libagentos.a -lcrypto -lutf8proc -lm -o build/client-example
+build/client-example
+```
+
+- `agentos_client_new(NULL)` 选择默认套接字，也可传入路径。每次请求新建连接。使用结束后调用 `agentos_client_free`。
+- `agentos_validate`、`agentos_submit` 和 `agentos_run` 接收工作流 JSON 字符串和可选的参数对象字符串。`agentos_run` 提交后等到终态。`agentos_request` 可发送单次请求，例如查询 `top`。
+- `agentos_wait` 的超时单位为秒，0 表示无限等待。超时返回空指针，`agentos_timed_out` 为真。任务会继续执行，可用 `agentos_result` 查询或用 `agentos_cancel` 取消。
+- `agentos_watch` 从指定序号之后回放。事件字符串只在回调内有效，回调返回非零值可结束监听。保存最后处理的 `seq` 即可续读。
+- 返回的 JSON 字符串由调用方用 `free` 释放。空指针表示请求失败，用 `agentos_error` 取错误。拿到结果后仍需检查工作流的 `status`，包括 `FAILED` 和 `CANCELLED`。
 
 ## 4. 模型与工具
 
@@ -121,7 +142,7 @@ bash scripts/with-cgroup.sh build/agentos goal '用 duplicates 工具找出重�
   --context-file "$sample" --tools examples/review-tools.json
 ```
 
-[工具清单](../examples/review-tools.json)由用户指定 `description`、`workspace`、固定的 `argv` 和可选 `context_indices`。清单中的相对目录以清单所在目录为基准，直接编写 `tool` 任务时要用绝对路径。工具从标准输入读取含 `context`、`dependencies` 和 `input` 的对象，成功时以 0 退出并向标准输出写一个 JSON 对象。规划器只能选择已声明的工具。外部命令需要可用的 bubblewrap 和 cgroup v2 委派，条件不足会失败。
+[工具清单](../examples/review-tools.json)由用户指定 `description`、`workspace`、固定的 `argv` 和可选 `context_indices`。清单中的相对目录以清单所在目录为基准，直接编写 `tool` 任务时要用绝对路径。工具从标准输入读取含 `context`、`dependencies` 和 `input` 的对象，成功时以 0 退出并向标准输出写一个 JSON 对象。标准输出和标准错误分别读取，合计最多 48 KiB，超出即失败。工具以非零状态退出时，错误包含退出码和标准错误末尾最多 500 个字符，标准错误为空时取标准输出。诊断可能写入事件和数据库，请避免打印密钥。普通沙箱命令仍使用 1 MiB 合并输出限制。规划器只能选择已声明的工具。外部命令需要可用的 bubblewrap 和 cgroup v2 委派，条件不足会失败。运行时从服务进程或本地命令的 `PATH` 中查找 `bwrap`，只接受绝对目录。
 
 ## 5. 仓库修复与常驻安装
 

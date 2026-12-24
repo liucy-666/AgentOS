@@ -23,11 +23,12 @@ make bench
 | `isolation-summary.json`、`isolation-states.txt`、`isolation.jsonl` | 故障示例按预期返回 1，4 个成功、3 个失败、1 个跳过 |
 | `context-storage.json`、`peer.json` | 共享载荷与一个工作槽下的消息交接 |
 
-`make test` 运行三组 C 测试，最后再检查独立文本工具的重复行输出。
+`make test` 运行四组 C 测试，最后再检查独立文本工具的重复行输出。
 
 - [运行时测试](../tests/runtime.c)覆盖非法输入、动态任务批量回滚、重试、资源限制、内存压力下的并发控制、消息顺序、检查点恢复、上下文窗口、模型前缀路由和工具授权。
+- [工具与进程测试](../tests/tools.c)用测试启动器验证双管道背压、48 KiB 边界和超限、UTF-8 诊断、非法 JSON、PATH 查找和退出宽限期。该启动器只生成测试数据，无法验证实际命名空间隔离。
 - [轨迹测试](../tests/traces.c)用小型本地数据检查 Telecom 消息交接和断言、Retail 调用与观测配对，以及最终状态不一致的情况。
-- [集成测试](../tests/integration.c)检查 CSV 和 HTML 的实验参数，并启动真实服务进程验证请求去重、重启、暂停、恢复、取消、失败节点查询与事件回放。本机模拟模型用来验证格式回退、证据过滤和预算耗尽后不再启动新任务。
+- [集成测试](../tests/integration.c)检查 CSV 和 HTML 的实验参数，并启动真实服务进程验证静态库调用、等待超时后任务继续、事件回调续读、诊断字段、表格与 JSON 输出、测试目录参数、请求去重、重启、暂停、恢复、取消、失败节点查询与事件回放。本机模拟模型用来验证格式回退、证据过滤和预算耗尽后不再启动新任务。
 
 ## 公开数据与 Linux 委派
 
@@ -38,9 +39,11 @@ bash scripts/with-cgroup.sh bash scripts/check-cgroup.sh
 
 第一条命令在缓存缺失时联网下载固定 JSON，核对对象 ID 后回放 50 条 Telecom 轨迹和两轮各 115 条 Retail 轨迹。详见[各项指标和参考计数](baselines.md)。
 
-第二条命令需要 systemd 临时 scope 权限和 cgroup v2 的 CPU、内存、进程数控制器。它检查 25% CPU 配额、64 MiB 内存上限、节流记录、进程退出码和子组清理。`doctor` 的 `sandbox_configured` 仅表示依赖与委派检查通过。是否允许实际创建命名空间，还需要运行隔离命令确认。
+第二条命令需要 systemd 临时 scope 权限和 cgroup v2 的 CPU、内存、进程数控制器。它检查 25% CPU 配额、64 MiB 内存上限及其 90% 软限额、节流记录、进程退出码和子组清理。[恢复测试](../scripts/check-recovery.sh)在新建的委派目录中启动私有服务，检查冻结与解冻，强制中断后使用同一数据库重启，验证原子组消失、无关子组保留，并检查暂停任务能通过 `SIGTERM` 结束。`doctor` 的 `sandbox_configured` 仅表示依赖与委派检查通过。是否允许实际创建命名空间，还需要运行隔离命令确认。
 
 ## 可追溯的验证记录
+
+[提交 a0602ae 的 Linux 验收](https://github.com/liucy-666/AgentOS/actions/runs/51539537986)通过了双管道、退出宽限期和实际委派恢复测试。运行器拒绝 bubblewrap 配置回环接口，真实隔离工具测试跳过。
 
 [提交 f2e8fb9 的 Linux 验收](https://github.com/liucy-666/AgentOS/actions/runs/51519475013)在 Ubuntu 24.04 上通过编译、运行时与集成测试、离线基准、公开回放、安装和 cgroup 限额检查。Telecom 通过 89 项断言，Retail 每轮 66 个最终状态一致。该运行器限制非特权命名空间，bubblewrap 实际工具执行测试被跳过。其余测试使用本机模拟模型，未验证付费端点、完整模型修复流程和 Linux 5.15 虚拟机实验。
 

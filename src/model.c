@@ -39,14 +39,21 @@ static J *settings(const char *backend) {
     drop(cfg);
     return out;
 }
-bool configured(void) {
+J *configured_model(void) {
     J *cfg=settings(NULL);
     if (!cfg && getenv("AGENTOS_MODEL_BACKENDS")) {
         char *s=format("%s",getenv("AGENTOS_MODEL_BACKENDS"));
         s[strcspn(s,",")]=0;
         cfg=settings(s); free(s);
     }
-    bool ok=cfg!=NULL; drop(cfg); return ok;
+    J *name=copy(get(cfg,"model"));
+    drop(cfg);
+    return name;
+}
+bool configured(void) {
+    J *name=configured_model();
+    bool ok=isstr(name);
+    drop(name); return ok;
 }
 typedef struct { char *body; size_t size; double first,last; } Response;
 static size_t receive_data(char *data,size_t size,size_t count,void *user) {
@@ -165,6 +172,7 @@ char *completion(Task *t,const char *backend,const char *system,J *payload,
     return answer;
 }
 #else
+J *configured_model(void) { return NIL(); }
 bool configured(void) { return false; }
 char *completion(Task *t,const char *url,const char *system,J *payload,bool json,J **usage,char *e) {
     (void)t;(void)url;(void)system;(void)payload;(void)json;(void)usage;

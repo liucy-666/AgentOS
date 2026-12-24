@@ -71,8 +71,97 @@ static void stop_service(void) {
     assert(kill(daemon_pid,SIGTERM)==0 && waitpid(daemon_pid,&status,0)==daemon_pid && !status);
     daemon_pid=-1;
 }
+static J *decoded(char *s) {
+    assert(s);
+    J *j=parse(s); free(s); assert(isobj(j)); return j;
+}
+typedef struct { int seq; bool stop,complete; } Cursor;
+static int next_event(const char *line,void *data) {
+    Cursor *cursor=data;
+    J *ev=parse(line);
+    assert(ev && number(ev,"seq",0)==cursor->seq+1);
+    cursor->seq++;
+    if (EQ(str(ev,"event"),"complete")) cursor->complete=true;
+    drop(ev);
+    return cursor->stop;
+}
+static void test_client(void) {
+    agentos_client *client=agentos_client_new(sock);
+    assert(client);
+    J *status=decoded(agentos_status(client)), *system=get(status,"system");
+    assert(number(status,"workers",0)==2 && isobj(system) && isobj(get(system,"os_release")));
+    assert(*str(system,"kernel") && isarr(get(system,"controllers")) && isobj(get(system,"pressure_avg10")));
+    assert(EQ(str(status,"model"),"test-model") && flag(status,"model_configured"));
+    assert(cJSON_IsNull(get(system,"cgroup_root")) && !flag(status,"sandbox_configured"));
+    char *raw=encode(status);
+    assert(!strstr(raw,"test-secret") && !strstr(raw,"localhost:9876"));
+    free(raw); drop(status);
+    J *diagnosis=decoded(CLI(0,"doctor","--cgroup-root",dir)), *root=get(diagnosis,"cgroup_root");
+    assert(EQ(str(root,"path"),dir) && flag(root,"exists") && flag(root,"writable"));
+    assert(isarr(get(root,"subtree_controllers")) && !flag(root,"sandbox_ready"));
+    drop(diagnosis);
+    assert(!agentos_submit(client,"[]",NULL) && *agentos_error(client));
+    assert(!agentos_request(client,"{\"op\":\"watch\"}",1) && *agentos_error(client));
+    assert(!agentos_result(client,"does-not-exist") && strstr(agentos_error(client),"unknown workflow"));
+    const char *wf="{\"tasks\":[{\"id\":\"sample\",\"op\":\"sleep\",\"args\":{\"seconds\":0.01}}]}";
+    const char *opts="{\"request_id\":\"client-1\",\"workers\":1}";
+    J *v=decoded(agentos_validate(client,wf,opts));
+    assert(flag(v,"valid") && !*agentos_error(client)); drop(v);
+    J *ack=decoded(agentos_submit(client,wf,opts)), *again=decoded(agentos_submit(client,wf,opts));
+    const char *id=str(ack,"id");
+    assert(strlen(id)==16 && !flag(ack,"reused") && flag(again,"reused") && EQ(id,str(again,"id")));
+    drop(again);
+    J *result=decoded(agentos_wait(client,id,5));
+    assert(EQ(str(result,"status"),"SUCCEEDED")); drop(result);
+    Cursor cursor={.stop=true};
+    assert(agentos_watch(client,id,0,next_event,&cursor)==1 && cursor.seq==1);
+    cursor.stop=false;
+    assert(!agentos_watch(client,id,cursor.seq,next_event,&cursor) && cursor.complete);
+    result=decoded(agentos_result(client,id));
+    assert(EQ(str(result,"status"),"SUCCEEDED")); drop(result);
+    result=decoded(agentos_run(client,wf,opts));
+    assert(EQ(str(result,"id"),id)); drop(result); drop(ack);
+    raw=invoke(0,(const char *[]){"build/client-demo",sock,NULL});
+    assert(strstr(raw,"SUCCEEDED")); free(raw);
+    ack=decoded(agentos_submit(client,"{\"tasks\":[{\"id\":\"long\",\"op\":\"sleep\","
+        "\"args\":{\"seconds\":8},\"timeout\":12}]}",NULL));
+    id=str(ack,"id");
+    assert(!agentos_wait(client,id,1) && agentos_timed_out(client));
+    result=decoded(agentos_request(client,"{\"op\":\"top\"}",5));
+    assert(!agentos_timed_out(client) && len(get(result,"workflows"))==1); drop(result);
+    raw=CTL(0,"top","--once");
+    assert(strstr(raw,"WORKFLOW") && strstr(raw,id) && strstr(raw,"RUNNING=1") && !strstr(raw,"\033["));
+    free(raw);
+    result=decoded(CTL(0,"top","--json"));
+    assert(isobj(get(result,"status")) && len(get(result,"workflows"))==1); drop(result);
+    result=decoded(agentos_cancel(client,id));
+    assert(EQ(str(result,"status"),"CANCELLED")); drop(result); drop(ack);
+    agentos_client_free(client);
+    puts("PASS SDK, idempotent submit, timeout without cancellation, cursor replay, diagnostics and top");
+}
+static void test_checks(void) {
+    free(CTL(2,"check",dir,"--tests","../outside"));
+    free(CTL(2,"check",dir,"--tests","/tmp"));
+    free(CTL(2,"check",dir,"--tests","a/../../b"));
+    /* No delegation in this test service. Inspect the actual submitted argv
+     * after the sandbox correctly refuses to execute. */
+    J *reply=decoded(CTL(1,"check",dir,"--tests","suite with spaces"));
+    J *row=decoded(CTL(0,"inspect",str(reply,"id"),"test"));
+    J *args=get(get(get(row,"spec"),"args"),"argv");
+    assert(len(args)==4 && EQ(text(at(args,0)),"make") && EQ(text(at(args,1)),"-C"));
+    assert(EQ(text(at(args,2)),"suite with spaces") && EQ(text(at(args,3)),"test"));
+    drop(row); drop(reply);
+    puts("PASS check --tests argument boundaries and delegated execution requirement");
+}
 static void test_service(void) {
+    unsetenv("AGENTOS_CGROUP_ROOT");
+    unsetenv("AGENTOS_MODEL_BACKENDS");
+    setenv("AGENTOS_MODEL","test-model",1);
+    setenv("AGENTOS_MODEL_BASE_URL","http://localhost:9876/v1",1);
+    setenv("AGENTOS_MODEL_API_KEY","test-secret",1);
     start_service();
+    test_client();
+    test_checks();
     char *s=CTL(0,"status"); assert(strstr(s,"\"workers\":2")); free(s);
     free(CTL(0,"validate","examples/team_review.json","--policy","adaptive"));
     s=CTL(0,"submit","examples/team_review.json","--id-only","--request-id","hello","--workers","1","--policy","adaptive");

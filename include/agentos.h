@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <time.h>
 #include "cJSON.h"
+#include "agentos_client.h"
 
 #define MAX_TASKS 1024
 #define MAX_BLOCKS 128
@@ -164,6 +165,7 @@ void group_remove(Run *, Task *);
 J *operate(Task *, J *, J *, const char *, bool);
 J *model_job(Task *, J *, J *, const char *, bool);
 bool configured(void);
+J *configured_model(void);
 typedef struct {
     char bytes[2][TOOL_LIMIT+1];
     size_t size[2];
@@ -179,6 +181,7 @@ J *make_goal(const char *, J *, const char *, int, char *);
 int run_cli(int, char **);
 int daemon_cli(int, char **);
 int client_cli(int, char **);
+J *client_exchange(agentos_client *,J *,int,agentos_event_fn,void *);
 void tree(J *, const char *, int);
 int query_log(const char *, const char *, const char *);
 J *child_spec(Task *, const char *, const char *, J *, J *);

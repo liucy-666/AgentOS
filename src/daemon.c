@@ -236,6 +236,7 @@ static J *submit(Service *s,J *q,bool validate) {
 static J *overview(Service *s,bool top) {
     Pool *p=&s->pool;
     J *status=doctor(str(s->defaults,"cgroup_root"));
+    put(status,"system",copy(status));
     put(status,"workers",N(p->workers)); put(status,"busy_workers",N(p->busy));
     put(status,"memory_mib",N(p->memory)); put(status,"reserved_mib",N(p->reserved));
     put(status,"active_workflows",N(s->active)); put(status,"pid",N(getpid()));

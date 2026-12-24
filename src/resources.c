@@ -2,6 +2,7 @@
 #include <math.h>
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/random.h>
 #include <fcntl.h>
 #ifdef __linux__
@@ -307,15 +308,69 @@ bool find_bwrap(char *out,size_t size) {
     (void)out; (void)size; return false;
 #endif
 }
+#ifndef _WIN32
+static J *release_info(void) {
+    J *out=OBJ();
+    FILE *f=fopen("/etc/os-release","r");
+    if (!f) return out;
+    char line[1024];
+    while (fgets(line,sizeof line,f)) {
+        char *value=strchr(line,'=');
+        if (!value) continue;
+        *value++=0;
+        if (!one_of(line,"ID VERSION_ID PRETTY_NAME")) continue;
+        size_t n=strcspn(value,"\r\n");
+        value[n]=0;
+        if (n>=2 && (*value=='"' || *value=='\'') && value[n-1]==*value) {
+            value[n-1]=0; value++;
+        }
+        if (utf8(value)) put(out,line,S(value));
+    }
+    fclose(f);
+    return out;
+}
+static J *controllers(const char *root,const char *key) {
+    J *out=ARR();
+    struct statfs fs;
+    if (statfs(root,&fs) || fs.f_type!=CGROUP2_SUPER_MAGIC) return out;
+    char *path=format("%s/%s",root,key), *data=read_path(path,4096), *save=NULL;
+    free(path);
+    if (!data) return out;
+    for (char *word=strtok_r(data," \t\r\n",&save);word;word=strtok_r(NULL," \t\r\n",&save)) {
+        int pos=0;
+        EACH(v,out) { if (strcmp(word,text(v))<0) break; pos++; }
+        cJSON_InsertItemInArray(out,pos,S(word));
+    }
+    free(data);
+    return out;
+}
+#endif
 J *doctor(const char *root) {
 #ifndef _WIN32
     char launcher[PATH_MAX];
+    struct utsname uts;
     bool bubble=find_bwrap(launcher,sizeof launcher);
-    return D("platform",S("Linux"),"cgroup_v2",B(!access("/sys/fs/cgroup/cgroup.controllers",R_OK)),
-        "psi",B(!access("/proc/pressure/memory",R_OK)),"bwrap",B(bubble),"model",B(configured()),
-        "sandbox_configured",B(bubble && group_valid(root)),"cgroup_root",S(root));
+    J *info=NULL, *model=configured_model();
+    bool ready=false, has_model=isstr(model);
+    if (root && *root) {
+        struct stat st;
+        bool exists=!stat(root,&st) && S_ISDIR(st.st_mode);
+        bool writable=exists && !access(root,W_OK|X_OK);
+        ready=bubble && writable && group_valid(root);
+        info=D("path",S(root),"exists",B(exists),"writable",B(writable),"sandbox_ready",B(ready),
+               "subtree_controllers",controllers(root,"cgroup.subtree_control"));
+    }
+    J *pressure=D("cpu",N(psi(NULL,"cpu")),"memory",N(psi(NULL,"memory")),"io",N(psi(NULL,"io")));
+    return D("platform",S("Linux"),"os_release",release_info(),"kernel",uname(&uts)?NIL():S(uts.release),
+        "cgroup_v2",B(!access("/sys/fs/cgroup/cgroup.controllers",R_OK)),
+        "controllers",controllers("/sys/fs/cgroup","cgroup.controllers"),
+        "psi",B(!access("/proc/pressure/memory",R_OK)),"pressure_avg10",pressure,
+        "bwrap",bubble?S(launcher):NIL(),"bwrap_available",B(bubble),
+        "model",model,"model_configured",B(has_model),"sandbox_configured",B(ready),
+        "cgroup_root_path",S(info?root:NULL),"cgroup_root",info?info:NIL());
 #else
     (void)root;
-    return D("platform",S("Windows portable tests"),"sandbox_configured",B(false),"model",B(false));
+    return D("platform",S("Windows portable tests"),"sandbox_configured",B(false),"model",NIL(),
+             "model_configured",B(false),"cgroup_root",NIL(),"bwrap_available",B(false));
 #endif
 }
