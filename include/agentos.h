@@ -80,7 +80,7 @@ typedef struct Task {
     Context ctx;
     Error error;
     int attempts, step, pid, fd, depth, recoveries;
-    bool held, model, peer, blocked, resumed;
+    bool held, model, peer, resumed;
     double ready, deadline, receive_until, paused;
     char *group;
     uint64_t group_inode;
@@ -116,7 +116,7 @@ typedef struct Run {
     char workflow_id[64];
     int segment;
     const char *policy, *wait, *root;
-    bool live, compress, cancelled, dirty;
+    bool live, compress, cancelled, dirty, inherit;
     FILE *log;
     void *blocks;
 } Run;
@@ -140,7 +140,15 @@ bool control(Run *, Task *, const char *, int, char *);
 void cancel_run(Run *, const char *);
 void release(Run *, Task *);
 void fail_task(Run *, Task *, const char *);
-void dispatch(Run *, Task *);
+typedef struct {
+    Task *next, *baseline, *via[MAX_TASKS];
+    int effective;
+    bool aged;
+} Choice;
+void choose_ready(Run *, Choice *);
+void explain_choice(const Choice *, J *);
+void dispatch(Run *, const Choice *);
+int peer_sources(Run *, Task *, Task **);
 void work_poll(Run *, Task *);
 void stop_worker(Run *, Task *);
 bool worker_signal(Task *, bool);

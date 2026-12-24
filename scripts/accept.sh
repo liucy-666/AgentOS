@@ -19,4 +19,17 @@ jq -e '.counts == {"FAILED":3,"SKIPPED":1,"SUCCEEDED":4}' "$out/isolation-summar
 build/agentos ps "$out/isolation.jsonl" | tee "$out/isolation-states.txt"
 build/agentbench context | tee "$out/context-storage.json"
 build/agentbench peer --workers 1 --memory-mib 96 | tee "$out/peer.json"
+for mode in off on; do
+  build/agentbench priority --priority-inheritance "$mode" --repeat 10
+done | tee "$out/priority.jsonl"
+jq -es '
+  length==2 and all(.[]; .completed==10 and .failed==0 and .peak_slots==1 and
+    .targeted_yields==10 and .matched_handoffs==10 and .messages==30) and
+  (.[0] | .priority_inheritance==false and .immediate_handoffs==0 and
+    .intervening_dispatches==30 and .inherited_dispatches==0 and .changed_picks==0) and
+  (.[1] | .priority_inheritance==true and .immediate_handoffs==10 and
+    .intervening_dispatches==0 and .inherited_dispatches==30 and .changed_picks==30)
+' "$out/priority.jsonl"
+build/agentreport csv "$out/priority.jsonl" > "$out/priority.csv"
+build/agentreport html "$out/priority.jsonl" > "$out/priority.html"
 echo "AgentOS C acceptance passed"

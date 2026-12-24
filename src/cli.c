@@ -124,6 +124,11 @@ bool optnum(const char *s,double lo,double hi,bool whole,double *out) {
     *out=x; return true;
 }
 bool launch_option(J *o,const char *key,const char *value) {
+    if (EQ(key,"--priority-inheritance")) {
+        if (get(o,"priority_inheritance") || !one_of(value,"on off")) return false;
+        put(o,"priority_inheritance",B(EQ(value,"on")));
+        return true;
+    }
     if (!one_of(key,"--policy --peer-wait --workers --model-slots --token-budget --wall-seconds --memory-mib --memory-pressure --per-workflow-workers --timeout --after")) return false;
     char name[40];
     snprintf(name,sizeof name,"%s",key+2);
@@ -141,7 +146,7 @@ bool launch_option(J *o,const char *key,const char *value) {
 }
 static void usage(void) {
     puts("agentos run WORKFLOW | goal TEXT [--context-file FILE ...] [--tools FILE] [--timeout N]\n"
-         "  --workers N --memory-mib N --model-slots N --policy fifo|aware|adaptive\n"
+         "  --workers N --memory-mib N --model-slots N --policy fifo|aware|adaptive --priority-inheritance on|off\n"
          "  --peer-wait block|always|on-demand --yield-on-receive --memory-pressure PERCENT\n"
          "  --cgroup-root PATH --events NEW_FILE --live --no-compression --token-budget N --wall-seconds N\n"
          "agentos doctor | ps LOG | pstree LOG | context LOG | inspect LOG ID");

@@ -162,6 +162,7 @@ bool register_tasks(Run *r,Task *parent,J *batch,Context *base,char *e) {
     for (int i=before;i<r->count;i++) {
         Task *t=r->tasks[i];
         event(r,t,"spawn",D("parent",S(parent?parent->id:NULL),"op",S(t->op),
+              "priority",N(number(t->spec,"priority",0)),
               "deps",copy(get(t->spec,"deps")),"state",S("WAITING"),"resource",S(str(t->spec,"resource")),
               "context_indices",copy(get(t->spec,"context_indices")),"context_blocks",N(t->ctx.count),
               "budget",D("memory_mib",N(number(t->spec,"memory_mib",96)),
@@ -198,15 +199,20 @@ bool init_run(Run *r,Pool *pool,J *wf,J *opts,FILE *log,char *e) {
     r->root=str(r->opts,"cgroup_root");
     r->policy=get(opts,"policy")?str(r->opts,"policy"):"fifo";
     r->wait=get(opts,"peer_wait")?str(r->opts,"peer_wait"):EQ(r->policy,"adaptive")?"on-demand":"block";
+    r->inherit=get(opts,"priority_inheritance")?flag(opts,"priority_inheritance"):EQ(r->policy,"adaptive");
     if (number(opts,"wall_seconds",0)>0) r->wall=r->started+number(opts,"wall_seconds",0);
     Context common={0};
+    if ((get(opts,"priority_inheritance") && !cJSON_IsBool(get(opts,"priority_inheritance"))) ||
+        (r->inherit && !EQ(r->policy,"adaptive"))) {
+        reject(e,"priority_inheritance must be boolean and requires adaptive when enabled"); goto bad;
+    }
     if (!r->tasks || !one_of(r->policy,"fifo aware adaptive") || !one_of(r->wait,"always on-demand block") ||
         r->max_workers<1 || r->max_workers>pool->workers || r->max_models<1 || r->max_models>pool->slots ||
         !isobj(wf) || (get(wf,"context") && !strings(get(wf,"context")))) {
         reject(e,"invalid workflow or capacity"); goto bad;
     }
     event(r,NULL,"run",D("schema",N(2),"policy",S(r->policy),"peer_wait",S(r->wait),"workers",N(r->max_workers),
-          "model_slots",N(r->max_models),"memory_mib",N(r->memory)));
+          "priority_inheritance",B(r->inherit),"model_slots",N(r->max_models),"memory_mib",N(r->memory)));
     if (!channel_setup(r,get(wf,"channels"),e)) goto bad;
     J *base=OBJ();
     if (get(wf,"context")) put(base,"append",copy(get(wf,"context")));

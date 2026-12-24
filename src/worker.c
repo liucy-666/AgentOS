@@ -226,7 +226,8 @@ void launch_worker(Run *r,Task *t) {
     else handle(r,t,execute(r,t),0);
 #endif
 }
-void dispatch(Run *r,Task *t) {
+void dispatch(Run *r,const Choice *choice) {
+    Task *t=choice->next;
     int mem=(int)number(t->spec,"memory_mib",96);
     wait_reason(r,t,"","");
     t->held=true;
@@ -240,9 +241,11 @@ void dispatch(Run *r,Task *t) {
     if (t->model) { p->models++; r->models++; }
     route(r,t,true);
     t->dispatch_seq=r->seq+1;
-    event(r,t,"dispatch",D("active",N(p->busy),"active_after",N(p->busy+1),
+    J *row=D("active",N(p->busy),"active_after",N(p->busy+1),
         "local_active",N(r->active+1),"local_reserved_mib",N(r->reserved),"reserved_mib",N(p->reserved),
-        "model_slots_used",N(p->models),"pressure_avg10",D("memory",N(p->pressure),"cpu",N(p->cpu),"io",N(p->io))));
+        "model_slots_used",N(p->models),"pressure_avg10",D("memory",N(p->pressure),"cpu",N(p->cpu),"io",N(p->io)));
+    explain_choice(choice,row);
+    event(r,t,"dispatch",row);
     p->busy++; r->active++;
     change(r,t,RUNNING,NULL);
     if (t->peer) peer_step(r,t); else launch_worker(r,t);

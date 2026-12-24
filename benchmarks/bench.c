@@ -7,8 +7,43 @@
 typedef struct {
     const char *suite,*dir,*policy,*wait,*workflow;
     int slots,mem,concurrency,repeat,trial;
-    bool compress;
+    bool compress,inherit,explicit_inherit;
 } Options;
+
+/* Match a targeted yield to the first dispatch of that task while its
+ * waiter is still waiting. Count only this workflow's intermediate grants. */
+typedef struct { Task *waiter,*target; int start; } Handoff;
+typedef struct { int n,dispatched; Handoff pending[MAX_TASKS]; } Tracker;
+typedef struct { int targets,matches,immediate,inherited,changed; long long bypasses; } ScheduleStats;
+
+static void observe(Tracker *tr,ScheduleStats *totals,Run *r,J *ev) {
+    const char *kind=str(ev,"event"), *id=str(ev,"id");
+    if (EQ(kind,"peer_yield") && *str(ev,"target")) {
+        Task *source=lookup(r,id), *dest=lookup(r,str(ev,"target"));
+        if (source && dest && tr->n<MAX_TASKS) {
+            tr->pending[tr->n++]=(Handoff){source,dest,tr->dispatched};
+            totals->targets++;
+        }
+        return;
+    }
+    bool grant=EQ(kind,"dispatch");
+    if (!grant && (!EQ(kind,"state") || EQ(str(ev,"state"),"WAITING_MESSAGE"))) return;
+    for (int j=0;j<tr->n;) {
+        Handoff *h=&tr->pending[j];
+        if (grant && EQ(h->target->id,id)) {
+            int gap=tr->dispatched-h->start;
+            totals->matches++;
+            totals->bypasses+=gap;
+            if (!gap) totals->immediate++;
+        } else if (grant || !EQ(h->waiter->id,id)) { j++; continue; }
+        tr->pending[j]=tr->pending[--tr->n];
+    }
+    if (grant) {
+        tr->dispatched++;
+        if (get(ev,"inheritance_path")) totals->inherited++;
+        if (get(ev,"without_inheritance")) totals->changed++;
+    }
+}
 
 static J *shared_context(void) {
     J *wf=OBJ(), *common=ARR(),*tasks=ARR();
@@ -47,7 +82,8 @@ static J *dataset(const Options *o) {
     bool retail=EQ(o->suite,"retail");
     if (!retail && !EQ(o->suite,"telecom")) {
         J *a=ARR(), *wf=EQ(o->suite,"context")?shared_context():EQ(o->suite,"pressure")?pressure_workload():
-            load(o->workflow?o->workflow:EQ(o->suite,"peer")?"examples/peer_review.json":
+            load(o->workflow?o->workflow:EQ(o->suite,"priority")?"examples/priority_review.json":
+            EQ(o->suite,"peer")?"examples/peer_review.json":
             EQ(o->suite,"repository")?"examples/repository_repair.json":"examples/unicode_repair.json");
         if (!wf) { drop(a); return NULL; }
         add(a,wf); return a;
@@ -90,6 +126,8 @@ static int run(const Options *o) {
     bool trace=one_of(o->suite,"telecom retail");
     if (trace) p.experiment=trace_job;
     J *opts=D("policy",S(o->policy),"no_compression",B(!o->compress),"durable",B(true));
+    bool inherit=o->explicit_inherit?o->inherit:EQ(o->policy,"adaptive");
+    put(opts,"priority_inheritance",B(inherit));
     if (o->wait) put(opts,"peer_wait",S(o->wait));
     const char *root=getenv("AGENTOS_CGROUP_ROOT");
     if (root && *root) {
@@ -100,15 +138,20 @@ static int run(const Options *o) {
     double *ms=calloc((size_t)total,sizeof *ms);
     Run *runs=calloc((size_t)o->concurrency,sizeof *runs);
     int *ids=calloc((size_t)o->concurrency,sizeof *ids);
+    Tracker *trackers=calloc((size_t)o->concurrency,sizeof *trackers);
+    ScheduleStats scheduling={0};
     int started=0,done=0,ok=0,delivered=0,yields=0,peak=0,launches=0,calls=0,checks=0,matches=0;
     double hit=0,prompt=0,stored=0,logical=0;
     double begin=now();
     int rc=0;
+    if (!ms || !runs || !ids || !trackers) { rc=2; goto cleanup; }
     while (done<total) {
         for (int c=0;c<o->concurrency;c++) {
             Run *r=&runs[c];
+            Tracker *tr=&trackers[c];
             if (!r->tasks) {
                 if (started>=total) continue;
+                tr->n=tr->dispatched=0;
                 Error e={0}; ids[c]=started++;
                 if (!init_run(r,&p,at(cases,ids[c]%len(cases)),opts,NULL,e)) {
                     fprintf(stderr,"benchmark: %s\n",e); rc=2; goto cleanup;
@@ -117,6 +160,7 @@ static int run(const Options *o) {
             bool finished=tick(r);
             if (p.busy>peak) peak=p.busy;
             EACH(ev,r->pending) {
+                observe(tr,&scheduling,r,ev);
                 const char *kind=str(ev,"event");
                 if (EQ(kind,"peer_recv")) delivered++;
                 if (EQ(kind,"peer_yield")) yields++;
@@ -157,6 +201,13 @@ static int run(const Options *o) {
         "p95_ms",percentile(ms,ok,.95),"p99_ms",percentile(ms,ok,.99),"worker_launches",N(launches),
         "peak_slots",N(peak),"messages",N(delivered),"yields",N(yields),"logical_bytes",N(logical),
         "stored_bytes",N(stored),"cache_hit_ratio",prompt?N(hit/prompt):NIL());
+    put(report,"priority_inheritance",B(inherit));
+    put(report,"targeted_yields",N(scheduling.targets));
+    put(report,"matched_handoffs",N(scheduling.matches));
+    put(report,"immediate_handoffs",N(scheduling.immediate));
+    put(report,"intervening_dispatches",N((double)scheduling.bypasses));
+    put(report,"inherited_dispatches",N(scheduling.inherited));
+    put(report,"changed_picks",N(scheduling.changed));
     if (trace) put(report,"calls",N(calls));
     if (EQ(o->suite,"telecom")) put(report,"assertions",N(checks));
     if (EQ(o->suite,"retail")) {
@@ -183,20 +234,22 @@ static int run(const Options *o) {
     print_json(stdout,report); drop(report);
     if (ok!=total) rc=1;
 cleanup:
-    for (int c=0;c<o->concurrency;c++) free_run(&runs[c]);
+    if (runs) for (int c=0;c<o->concurrency;c++) free_run(&runs[c]);
+    free(trackers);
     free(ids); free(runs); free(ms); drop(cases); drop(opts); pool_free(&p); retail_close();
     return rc;
 }
 int main(int argc,char **argv) {
     if (argc<2 || EQ(argv[1],"--help")) {
-        puts("agentbench context|peer|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
+        puts("agentbench context|peer|priority|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
              "  [--data DIR] [--trial N] [--workers N] [--memory-mib N] [--policy fifo|aware|adaptive]\n"
-             "  [--peer-wait block|always|on-demand] [--repeat N] [--concurrency N] [--no-compression]");
+             "  [--priority-inheritance on|off] [--peer-wait block|always|on-demand] [--repeat N] [--concurrency N] [--no-compression]");
         return argc<2?2:0;
     }
     Options o={.suite=argv[1],.dir="build/data",.policy="adaptive",.slots=2,.mem=512,
                .concurrency=1,.repeat=1,.compress=true};
-    if (!one_of(o.suite,"context peer pressure repair repository workflow telecom retail")) return 2;
+    if (EQ(o.suite,"priority")) o.slots=1;
+    if (!one_of(o.suite,"context peer priority pressure repair repository workflow telecom retail")) return 2;
     for (int i=2;i<argc;i++) {
         const char *k=argv[i];
         if (EQ(k,"--no-compression")) { o.compress=false; continue; }
@@ -206,6 +259,10 @@ int main(int argc,char **argv) {
         else if (EQ(k,"--file")) o.workflow=v;
         else if (EQ(k,"--policy")) o.policy=v;
         else if (EQ(k,"--peer-wait")) o.wait=v;
+        else if (EQ(k,"--priority-inheritance")) {
+            if (o.explicit_inherit || !one_of(v,"on off")) return 2;
+            o.explicit_inherit=true; o.inherit=EQ(v,"on");
+        }
         else {
             double n;
             if (!optnum(v,EQ(k,"--trial")?0:1,EQ(k,"--memory-mib")?65536:128,true,&n)) return 2;

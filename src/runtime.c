@@ -95,7 +95,7 @@ void release(Run *r,Task *t) {
 void fail_task(Run *r,Task *t,const char *why) {
     stop_worker(r,t);
     release(r,t);
-    t->resumed=false; t->receive_until=0; t->blocked=false;
+    t->resumed=false; t->receive_until=0;
     change(r,t,t->attempts<=number(t->spec,"retries",0)?READY:FAILED,why);
 }
 void cancel_run(Run *r,const char *why) {
@@ -155,55 +155,34 @@ const char *blocked_by(Run *r,Task *t,Task *yield) {
     if (EQ(r->policy,"aware") && p->busy-(yield?1:0)>=allowance(r,t)) return "pressure";
     return NULL;
 }
-static double rank_task(Run *r,Task *t) {
-    double age=now()-t->ready;
-    if (EQ(r->policy,"fifo")) return -t->ready;
-    double score=number(t->spec,"priority",0)*10+age*4-t->depth*.1;
-    if (t->resumed) score+=50;
-    if (EQ(r->policy,"adaptive")) {
-        if (age>=1) score+=200;
-        for (int i=0;i<r->count;i++) {
-            Task *other=r->tasks[i];
-            if (other->state!=WAITING_MESSAGE && !other->blocked) continue;
-            if (other->wake_target==t) { score+=120; continue; }
-            if (!t->peer) continue;
-            J *step=at(get(get(other->spec,"args"),"steps"),other->step);
-            if (EQ(str(step,"from"),t->id) || (!get(step,"from") &&
-                index_of(get(r->channels,str(step,"channel")),t->id)>=0)) score+=120;
-        }
-    }
-    return score;
-}
-static bool refresh(Run *r) {
-    bool changed=false;
+/* Finish this turn's work before testing dependencies and inboxes. A
+ * predecessor declared after its consumer must release it in the same turn. */
+static void refresh(Run *r) {
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
         if (t->terminate_at) { work_poll(r,t); continue; }
-        if (t->state==RUNNING || t->state==WAITING_MESSAGE || (t->state==READY && t->resumed)) {
-            if (now()>=t->deadline) { fail_task(r,t,"worker timed out"); changed=true; continue; }
-            if (t->receive_until && now()>=t->receive_until) {
-                fail_task(r,t,"peer receive timed out"); changed=true; continue;
-            }
-            if (t->state==RUNNING) {
-                if (t->pid) work_poll(r,t);
-                else if (t->peer) peer_step(r,t);
-            } else if (t->state==WAITING_MESSAGE && peer_ready(r,t)) {
-                change(r,t,READY,NULL); changed=true;
-            }
+        if (t->state!=RUNNING && t->state!=WAITING_MESSAGE && !(t->state==READY && t->resumed)) continue;
+        if (now()>=t->deadline) { fail_task(r,t,"worker timed out"); continue; }
+        if (t->receive_until && now()>=t->receive_until) { fail_task(r,t,"peer receive timed out"); continue; }
+        if (t->state==RUNNING) {
+            if (t->pid) work_poll(r,t);
+            else if (t->peer) peer_step(r,t);
         }
+    }
+    for (int i=0;i<r->count;i++) {
+        Task *t=r->tasks[i];
+        if (t->state==WAITING_MESSAGE && peer_ready(r,t)) change(r,t,READY,NULL);
         if (t->state!=WAITING) continue;
-        bool ready=true;
         const char *missing=NULL;
         for (int j=0;j<t->ndeps;j++) {
             Task *dep=t->deps[j];
-            State s=dep->state;
-            if (s>SUCCEEDED) { change(r,t,SKIPPED,"dependency failed"); changed=true; ready=false; break; }
-            if (s!=SUCCEEDED) { ready=false; if (!missing) missing=dep->id; }
+            if (dep->state>SUCCEEDED) { change(r,t,SKIPPED,"dependency failed"); break; }
+            if (dep->state!=SUCCEEDED && !missing) missing=dep->id;
         }
-        if (ready) { change(r,t,READY,NULL); changed=true; }
-        else if (t->state==WAITING) wait_reason(r,t,"dependency",missing);
+        if (t->state!=WAITING) continue;
+        if (!missing) change(r,t,READY,NULL);
+        else wait_reason(r,t,"dependency",missing);
     }
-    return changed;
 }
 /* Advance at most one dispatch. The daemon interleaves active runs on one
  * event loop, so admission and reservation always share the same snapshot. */
@@ -220,14 +199,9 @@ bool tick(Run *r) {
     }
     Pool *p=r->pool;
     if (!EQ(r->policy,"fifo")) sample_pool(p,r->root);
-    Task *next=NULL;
-    double best=0;
-    for (int i=0;i<r->count;i++) {
-        Task *t=r->tasks[i];
-        if (t->state!=READY || !admits(r,t,NULL)) continue;
-        double score=rank_task(r,t);
-        if (!next || score>best) { best=score; next=t; }
-    }
+    Choice choice;
+    choose_ready(r,&choice);
+    Task *next=choice.next;
     bool grant=next && p->busy<allowance(r,next);
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
@@ -235,12 +209,12 @@ bool tick(Run *r) {
         const char *why=blocked_by(r,t,NULL);
         wait_reason(r,t,why?why:"priority",!why && next?next->id:"");
     }
-    if (grant) dispatch(r,next);
+    if (grant) dispatch(r,&choice);
     return r->finished==r->count;
 }
 static J *describe(Task *t) {
     return D("id",S(t->id),"parent",S(t->parent?t->parent->id:NULL),"op",S(t->op),
-        "deps",copy(get(t->spec,"deps")),"state",S(names[t->state]),"attempts",N(t->attempts),
+        "priority",N(number(t->spec,"priority",0)),"deps",copy(get(t->spec,"deps")),"state",S(names[t->state]),"attempts",N(t->attempts),
         "dispatch_seq",N(t->dispatch_seq),"wait_reason",S(*t->wait_reason?t->wait_reason:NULL),
         "blocked_by",S(*t->wait_for?t->wait_for:NULL),
         "pid",t->pid?N(t->pid):NIL(),"error",*t->error?S(t->error):NIL(),"result",copy(t->result));
@@ -264,7 +238,7 @@ static double realtime_now(void) {
     return (double)ts.tv_sec+ts.tv_nsec*1e-9;
 }
 J *snapshot(Run *r) {
-    double offset=realtime_now()-now();
+    double at_snapshot=now(),offset=realtime_now()-at_snapshot;
     J *rows=ARR();
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
@@ -273,6 +247,7 @@ J *snapshot(Run *r) {
         put(j,"recoveries",N(t->recoveries)); put(j,"step",N(t->step));
         put(j,"received",copy(t->received)); put(j,"tool",copy(t->tool));
         put(j,"resumed",B(t->resumed));
+        if (t->state==READY) put(j,"ready_age",N(at_snapshot-t->ready));
         if (t->terminate_at) put(j,"cancel_requested",B(true));
         if (t->wake_target) put(j,"wake_target",S(t->wake_target->id));
         if (*t->wait_reason) put(j,"wait_since",N(t->wait_since+offset));
@@ -307,7 +282,7 @@ bool restore_run(Run *r,J *snap,char *e) {
     r->seq=(int)number(snap,"seq",0); r->tokens=(long long)number(snap,"tokens",0);
     drop(r->mail); r->mail=copy(get(snap,"mail"));
     drop(r->peak); r->peak=copy(get(snap,"peak"));
-    double offset=now()-realtime_now();
+    double at_restore=now(),offset=at_restore-realtime_now();
     if (number(snap,"wall",0)>0) r->wall=number(snap,"wall",0)+offset;
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
@@ -326,7 +301,8 @@ bool restore_run(Run *r,J *snap,char *e) {
         snprintf(t->error,sizeof t->error,"%s",str(j,"error"));
         if (t->state>=SUCCEEDED) { r->finished++; context_free(r,&t->ctx); continue; }
         if (flag(j,"cancel_requested")) { change(r,t,CANCELLED,"killed by client"); continue; }
-        t->ready=now(); t->paused=get(j,"paused")?number(j,"paused",0)+offset:now();
+        t->ready=at_restore-number(j,"ready_age",0);
+        t->paused=get(j,"paused")?number(j,"paused",0)+offset:now();
         if (t->peer && t->attempts) {
             State active=t->state==SUSPENDED?t->previous:t->state;
             t->resumed=active==RUNNING || active==WAITING_MESSAGE ||

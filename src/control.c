@@ -71,6 +71,7 @@ int client_cli(int argc,char **argv) {
     const char *op=i<argc?argv[i++]:"--help";
     if (EQ(op,"--help")) {
         puts("agentctl [--socket PATH] status | top [--once] [--json] | ps [ID] | submit FILE [--id-only] | run FILE | validate FILE\n"
+             "  submit, run and validate accept --policy adaptive --priority-inheritance on|off\n"
              "  goal TEXT [--context-file FILE] [--tools FILE] | check DIR [--tests RELDIR] | wait ID [--timeout N] | result ID | cancel ID\n"
              "  watch ID [--after N] | pstree ID | inspect|pause|resume|kill ID TASK | reprioritize ID TASK PRIORITY");
         return 0;

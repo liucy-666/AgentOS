@@ -5,16 +5,19 @@ static const char *columns[]={"suite","policy","peer_wait","slots","memory_mib",
     "failed","matching_states","calls","assertions","p50_ms","p95_ms","p99_ms","within_3s","throughput",
     "elapsed_s","peak_slots","worker_launches","child_cpu_s","max_child_rss_kib","messages","yields",
     "logical_bytes","stored_bytes","cache_hit_ratio","compression","trial",
-    "within_1s","within_2s","within_4s","within_5s",NULL};
+    "within_1s","within_2s","within_4s","within_5s","priority_inheritance",
+    "targeted_yields","matched_handoffs","immediate_handoffs","intervening_dispatches",
+    "inherited_dispatches","changed_picks",NULL};
 static void cell(const char *s,bool html,bool header) {
     if (!html) { fputs(s,stdout); return; }
     const char *tag=header?"th":"td";
     printf("<%s>%s</%s>",tag,s,tag);
 }
 static bool valid(J *r) {
-    return one_of(str(r,"suite"),"telecom retail peer context pressure repair workflow repository") &&
+    return one_of(str(r,"suite"),"telecom retail peer priority context pressure repair workflow repository") &&
         one_of(str(r,"policy"),"fifo aware adaptive") &&
         one_of(str(r,"peer_wait"),"always block on-demand") &&
+        (!get(r,"priority_inheritance") || cJSON_IsBool(get(r,"priority_inheritance"))) &&
         (!get(r,"compression") || cJSON_IsBool(get(r,"compression"))) &&
         (!get(r,"trial") || integer(get(r,"trial"),0,INT_MAX)) &&
         integer(get(r,"offered"),1,INT_MAX) && integer(get(r,"completed"),0,INT_MAX) &&

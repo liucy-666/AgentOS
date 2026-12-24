@@ -1,0 +1,12 @@
+{
+  "channels": [{"name":"audit","members":["lead","reviewer","check","fetch"]}],
+  "tasks": [
+    {"id":"lead","op":"peer_exchange","priority":10,"args":{"steps":[{"action":"recv","channel":"audit","from":"reviewer","expect":{"sender":"reviewer","value":"approved"}}]}},
+    {"id":"reviewer","op":"peer_exchange","deps":["check"],"args":{"steps":[{"action":"recv","channel":"audit","from":"fetch"},{"action":"recv","channel":"audit","from":"check"},{"action":"send","channel":"audit","to":"lead","value":"approved"}]},"priority":-10},
+    {"id":"check","op":"peer_exchange","deps":["fetch"],"args":{"steps":[{"action":"send","channel":"audit","to":"reviewer","value":"validated"}]},"priority":-10},
+    {"id":"fetch","op":"peer_exchange","args":{"steps":[{"action":"send","channel":"audit","to":"reviewer","value":"data"}]},"priority":-10},
+    {"id":"batch-1","op":"sleep","priority":6,"args":{"seconds":0.02}},
+    {"id":"batch-2","op":"sleep","priority":6,"args":{"seconds":0.02}},
+    {"id":"batch-3","op":"sleep","priority":6,"args":{"seconds":0.02}}
+  ]
+}

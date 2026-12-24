@@ -153,6 +153,39 @@ static void test_checks(void) {
     drop(row); drop(reply);
     puts("PASS check --tests argument boundaries and delegated execution requirement");
 }
+static void test_priority(void) {
+    const char *file="examples/priority_review.json";
+    free(CLI(2,"run",file,"--policy","fifo","--priority-inheritance","on"));
+    free(CTL(2,"validate",file,"--priority-inheritance","on"));
+    free(CTL(2,"validate",file,"--policy","adaptive","--priority-inheritance","off","--priority-inheritance","on"));
+    J *valid=decoded(CTL(0,"validate",file,"--policy","adaptive","--priority-inheritance","off"));
+    assert(cJSON_IsFalse(get(get(valid,"options"),"priority_inheritance")));
+    drop(valid);
+    J *ack=decoded(CTL(0,"submit",file,"--workers","1","--policy","adaptive","--request-id","priority"));
+    const char *id=str(ack,"id");
+    J *same=decoded(CTL(0,"submit",file,"--workers","1","--policy","adaptive","--request-id","priority",
+                        "--priority-inheritance","on"));
+    assert(flag(same,"reused") && EQ(str(same,"id"),id));
+    drop(same);
+    free(CTL(2,"submit",file,"--workers","1","--policy","adaptive","--request-id","priority",
+             "--priority-inheritance","off"));
+    free(CTL(0,"wait",id,"--timeout","8"));
+    char *log=CTL(0,"watch",id);
+    assert(strstr(log,"\"inheritance_path\":[\"lead\",\"reviewer\",\"check\",\"fetch\"]"));
+    assert(strstr(log,"\"without_inheritance\":\"batch-"));
+    free(log);
+    J *row=decoded(CTL(0,"inspect",id,"fetch"));
+    assert(number(row,"priority",0)==-10 && EQ(str(row,"state"),"SUCCEEDED"));
+    drop(row); drop(ack);
+    agentos_client *client=agentos_client_new(sock);
+    J *wf=load(file);
+    char *json=encode(wf);
+    assert(!agentos_validate(client,json,"{\"policy\":\"adaptive\",\"priority_inheritance\":1}"));
+    valid=decoded(agentos_validate(client,json,"{\"policy\":\"adaptive\",\"priority_inheritance\":true}"));
+    assert(flag(get(valid,"options"),"priority_inheritance"));
+    free(json); drop(wf); drop(valid); agentos_client_free(client);
+    puts("PASS inheritance CLI, SDK, daemon, replay, validation and idempotency");
+}
 static void test_service(void) {
     unsetenv("AGENTOS_CGROUP_ROOT");
     unsetenv("AGENTOS_MODEL_BACKENDS");
@@ -162,6 +195,7 @@ static void test_service(void) {
     start_service();
     test_client();
     test_checks();
+    test_priority();
     char *s=CTL(0,"status"); assert(strstr(s,"\"workers\":2")); free(s);
     free(CTL(0,"validate","examples/team_review.json","--policy","adaptive"));
     s=CTL(0,"submit","examples/team_review.json","--id-only","--request-id","hello","--workers","1","--policy","adaptive");

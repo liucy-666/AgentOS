@@ -171,12 +171,14 @@ static J *submit(Service *s,J *q,bool validate) {
     const char *request=str(q,"request_id");
     if (get(q,"request_id") && (!request[strspn(request," \t\r\n")] || strlen(request)>128))
         return failure("invalid request_id");
+    if (get(q,"priority_inheritance") && !cJSON_IsBool(get(q,"priority_inheritance")))
+        return failure("invalid priority_inheritance");
     J *opts=copy(s->defaults), *wf=get(q,"workflow");
     EACH(v,q) {
         if (cJSON_IsNull(v)) continue;
         if (one_of(v->string,"workers model_slots token_budget wall_seconds")) {
             if (!integer(v,1,INT_MAX)) { drop(opts); return failure("invalid capacity"); }
-        } else if (!one_of(v->string,"policy peer_wait")) continue;
+        } else if (!one_of(v->string,"policy peer_wait priority_inheritance")) continue;
         put(opts,v->string,copy(v));
     }
     if (get(q,"yield_on_receive") && !cJSON_IsBool(get(q,"yield_on_receive"))) {
@@ -187,10 +189,13 @@ static J *submit(Service *s,J *q,bool validate) {
     }
     if (!get(opts,"peer_wait")) put(opts,"peer_wait",S(flag(q,"yield_on_receive")?"always":
         EQ(str(opts,"policy"),"adaptive")?"on-demand":"block"));
+    if (!get(opts,"priority_inheritance")) put(opts,"priority_inheritance",B(EQ(str(opts,"policy"),"adaptive")));
     if (*request) {
         sqlite3_stmt *st=prepare(s,"SELECT id,status,wf,opts FROM jobs WHERE request_id=?1",request);
         if (sqlite3_step(st)==SQLITE_ROW) {
             J *w=parse(col(st,2)), *o=parse(col(st,3));
+            /* Options saved before this switch existed still deduplicate. */
+            if (o && !get(o,"priority_inheritance")) put(o,"priority_inheritance",B(EQ(str(o,"policy"),"adaptive")));
             bool same=cJSON_Compare(w,wf,1) && cJSON_Compare(o,opts,1);
             drop(w); drop(o);
             if (!same || !validate) {
@@ -252,7 +257,8 @@ static J *overview(Service *s,bool top) {
             put(counts,key,N(number(counts,key,0)+1));
         }
         add(items,D("id",S(s->jobs[i]->id),"states",counts,"workers",N(r->active),"tokens",N((double)r->tokens),
-                    "reserved_mib",N(r->reserved),"policy",S(r->policy),"peer_wait",S(r->wait)));
+                    "reserved_mib",N(r->reserved),"policy",S(r->policy),"peer_wait",S(r->wait),
+                    "priority_inheritance",B(r->inherit)));
     }
     return D("status",status,"workflows",items);
 }

@@ -13,6 +13,27 @@ static int find_message(Run *r,Task *t,J *step) {
     return -1;
 }
 bool peer_ready(Run *r,Task *t) { return find_message(r,t,current(t))>=0; }
+/* Only a remaining send addressed to this inbox can satisfy a receive.
+ * Channel validation bounds the list to 16 distinct members. */
+int peer_sources(Run *r,Task *waiter,Task **out) {
+    J *step=current(waiter);
+    if (!EQ(str(step,"action"),"recv")) return 0;
+    const char *channel=str(step,"channel");
+    int n=0;
+    EACH(member,get(r->channels,channel)) {
+        const char *id=text(member);
+        if (EQ(id,waiter->id) || (get(step,"from") && !EQ(id,str(step,"from")))) continue;
+        Task *t=lookup(r,id);
+        if (!t || !t->peer || t->state==SUSPENDED || t->state>=SUCCEEDED || t->terminate_at) continue;
+        for (J *s=current(t);s;s=s->next) {
+            if (EQ(str(s,"action"),"send") && EQ(str(s,"to"),waiter->id) && EQ(str(s,"channel"),channel)) {
+                out[n++]=t;
+                break;
+            }
+        }
+    }
+    return n;
+}
 /* Breadth-first search across eligible senders. Keep one predecessor per
  * node, even when many branches share it. Only traverse unfulfilled DAG
  * edges, never speculate about a running peer's next message. */
@@ -24,14 +45,8 @@ static J *yield_decision(Run *r,Task *waiter,J *step) {
     J *members=get(r->channels,channel);
     if (!get(step,"from") && len(members)!=2 && !EQ(r->policy,"adaptive")) return NULL;
     Task *queue[MAX_TASKS], *parent[MAX_TASKS]={0};
-    int tail=0;
-    EACH(x,members) {
-        if (EQ(text(x),waiter->id) || (get(step,"from") && !EQ(text(x),str(step,"from")))) continue;
-        Task *sender=lookup(r,text(x));
-        if (!sender) continue;
-        queue[tail++]=sender;
-        parent[sender->index]=waiter;
-    }
+    int tail=peer_sources(r,waiter,queue);
+    for (int i=0;i<tail;i++) parent[queue[i]->index]=waiter;
     for (int i=0;i<tail;i++) {
         Task *candidate=queue[i];
         if (candidate->state==WAITING) {
@@ -103,7 +118,6 @@ void peer_step(Run *r,Task *t) {
                 t->receive_until=now()+number(step,"timeout",2);
                 event(r,t,"peer_wait_start",D("channel",S(channel),"step",N(t->step),"sender",copy(get(step,"from"))));
             }
-            t->blocked=true;
             wait_reason(r,t,"message",str(step,"from"));
             J *decision=yield_decision(r,t,step);
             if (decision) {
@@ -123,7 +137,7 @@ void peer_step(Run *r,Task *t) {
         char *buf=encode(get(v,"value")); bytes=buf?strlen(buf):0; free(buf);
         add(t->received,v);
         wait_reason(r,t,"","");
-        t->receive_until=0; t->blocked=false;
+        t->receive_until=0;
     }
     event(r,t,EQ(act,"send")?"peer_send":"peer_recv",
           D("channel",S(channel),"sender",S(src),"recipient",S(dst),"bytes",N(bytes),"step",N(t->step)));
