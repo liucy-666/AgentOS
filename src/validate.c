@@ -125,6 +125,7 @@ static bool visit(Run *r,Task *t,char *e) {
 }
 static void discard_task(Run *r,Task *t) {
     stop_worker(r,t);
+    release(r,t);
     context_free(r,&t->ctx);
     drop(t->spec); drop(t->result); drop(t->received); drop(t->tool); drop(t->reply);
     free(t);

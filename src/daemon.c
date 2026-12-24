@@ -278,9 +278,12 @@ static void service_client(Service *s,Client *c) {
         J *out=handle(s,c->request);
         if (!out) return;
         c->again=EQ(str(c->request,"op"),"watch") && get(out,"event");
-        J *resp=c->again?out:isstr(get(out,"error"))?
+        /* A successful inspect also carries an error field for a failed task.
+         * Only failure() returns an object containing just the error. */
+        bool failed=isobj(out) && len(out)==1 && isstr(get(out,"error"));
+        J *resp=c->again?out:failed?
             D("ok",B(false),"error",copy(get(out,"error"))):D("ok",B(true),"result",out);
-        if (!c->again && isstr(get(out,"error"))) drop(out);
+        if (failed) drop(out);
         char *json=encode(resp);
         drop(resp);
         if (!json) { close_client(c); return; }
@@ -418,7 +421,7 @@ int daemon_cli(int argc,char **argv) {
             "opts TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL,snap TEXT,answer TEXT);"
             "CREATE TABLE IF NOT EXISTS events(id TEXT,seq INTEGER,data TEXT NOT NULL,PRIMARY KEY(id,seq));")) goto end;
     listener=unix_socket(sock,true);
-    if (listener<0 || chmod(sock,0600)) goto end;
+    if (listener<0 || chmod(sock,0600)) { perror(sock); goto end; }
     printf("agentosd listening on %s\n",sock); fflush(stdout);
     rc=serve(s,listener);
 end:

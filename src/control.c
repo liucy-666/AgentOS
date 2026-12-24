@@ -18,7 +18,12 @@ int unix_socket(const char *path,bool server) {
     int fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|(server?SOCK_NONBLOCK:0),0);
     if (fd<0) return -1;
     int fail=server?(bind(fd,(void *)&addr,sizeof addr) || listen(fd,64)):connect(fd,(void *)&addr,sizeof addr);
-    if (fail) { close(fd); return -1; }
+    if (fail) {
+        int err=errno;
+        close(fd);
+        errno=err;
+        return -1;
+    }
     return fd;
 }
 static J *request(const char *path,J *q,int timeout) {

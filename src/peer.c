@@ -13,6 +13,14 @@ static int find_message(Run *r,Task *t,J *step) {
     return -1;
 }
 bool peer_ready(Run *r,Task *t) { return find_message(r,t,current(t))>=0; }
+static bool needs_slot(Run *r,Task *sender,Task *waiter) {
+    if (!sender || sender->state!=READY || !admits(r,sender,waiter)) return false;
+    if (!admits(r,sender,NULL)) return true;
+    /* Reuse the adaptive limit. Recomputing it here would also advance its
+     * recovery timer and log a dispatch that never happened. */
+    int limit=EQ(r->policy,"adaptive")?r->pool->limit:allowance(r,sender);
+    return r->pool->busy>=limit;
+}
 static bool should_yield(Run *r,Task *t,J *step) {
     if (!EQ(r->wait,"on-demand")) return EQ(r->wait,"always");
     J *members=get(r->channels,str(step,"channel"));
@@ -20,11 +28,11 @@ static bool should_yield(Run *r,Task *t,J *step) {
     EACH(x,members) {
         if (EQ(text(x),t->id) || (get(step,"from") && !EQ(text(x),str(step,"from")))) continue;
         Task *sender=lookup(r,text(x));
-        if (sender && sender->state==READY && !admits(r,sender,NULL) && admits(r,sender,t)) return true;
+        if (needs_slot(r,sender,t)) return true;
         if (sender && sender->state==WAITING && EQ(r->policy,"adaptive")) {
             EACH(d,get(sender->spec,"deps")) {
                 Task *dep=lookup(r,text(d));
-                if (dep && dep->state==READY && !admits(r,dep,NULL) && admits(r,dep,t)) return true;
+                if (needs_slot(r,dep,t)) return true;
             }
         }
     }

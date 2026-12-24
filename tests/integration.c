@@ -10,7 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 
-static char dir[]="/tmp/agentos-ci-XXXXXX";
+static char dir[94];
 static char sock[256],db[256],events[256],flow[256];
 static pid_t daemon_pid=-1;
 static char *invoke(int code,const char *const argv[]) {
@@ -81,6 +81,16 @@ static void test_service(void) {
     assert(!strncmp(out,s,16)); free(s); free(out);
     id=CTL(0,"submit",flow,"--id-only"); id[strcspn(id,"\r\n")]=0;
     free(CTL(0,"cancel",id)); free(CTL(1,"wait",id)); free(id);
+    f=fopen(flow,"w"); assert(f);
+    fputs("{\"tasks\":[{\"id\":\"broken\",\"op\":\"crash\"}]}",f);
+    fclose(f);
+    id=CTL(0,"submit",flow,"--id-only"); id[strcspn(id,"\r\n")]=0;
+    free(CTL(1,"wait",id));
+    out=CTL(0,"inspect",id,"broken");
+    J *failed=parse(out);
+    assert(EQ(str(failed,"state"),"FAILED") && strstr(str(failed,"error"),"code 43"));
+    drop(failed); free(out);
+    free(CTL(2,"inspect",id,"unknown")); free(id);
     stop_service();
 }
 static void mock_server(int fd) {
@@ -144,7 +154,13 @@ static void test_model(void) {
 }
 int main(void) {
     alarm(50);
-    assert(mkdtemp(dir));
+    const char *tmp=getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp="/tmp";
+    if (snprintf(dir,sizeof dir,"%s/agentos-ci-XXXXXX",tmp)>=(int)sizeof dir) {
+        /* AF_UNIX paths are short. The build directory is our private fallback. */
+        strcpy(dir,"build/agentos-ci-XXXXXX");
+    }
+    if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
     snprintf(sock,sizeof sock,"%s/control.sock",dir); snprintf(db,sizeof db,"%s/jobs.db",dir);
     snprintf(events,sizeof events,"%s/test.log",dir); snprintf(flow,sizeof flow,"%s/input",dir);
     setenv("XDG_CONFIG_HOME",dir,1);

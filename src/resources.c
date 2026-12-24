@@ -2,6 +2,10 @@
 #include <math.h>
 #ifndef _WIN32
 #include <sys/stat.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 #include <unistd.h>
 #include <errno.h>
 #endif
@@ -151,8 +155,10 @@ int allowance(Run *r,Task *t) {
     return p->limit;
 }
 bool group_valid(const char *root) {
-#ifndef _WIN32
+#ifdef __linux__
+    struct statfs fs;
     if (!root || !*root || access(root,W_OK)) return false;
+    if (statfs(root,&fs) || fs.f_type!=CGROUP2_SUPER_MAGIC) return false;
     char *path=format("%s/cgroup.subtree_control",root), *s=read_path(path,4096);
     free(path);
     if (!s) return false;
@@ -167,6 +173,7 @@ bool group_valid(const char *root) {
 bool group_enter(Task *t,const char *root,char *e) {
 #ifndef _WIN32
     if (!*root) return true;
+    if (!group_valid(root)) return reject(e,"requires a delegated cgroup v2 root");
     char *path=format("%s/agentos-%d-%d",root,(int)getpid(),t->pid);
     if (mkdir(path,0700)) { free(path); return reject(e,"cannot create worker cgroup"); }
     t->group=path;

@@ -134,10 +134,14 @@ static bool refresh(Run *r) {
 bool tick(Run *r) {
     if (r->finished==r->count) return true;
     if (r->wall && now()>=r->wall) cancel_run(r,"workflow wall-clock budget reached");
-    if (get(r->opts,"token_budget") && r->tokens>=number(r->opts,"token_budget",0))
-        cancel_run(r,"workflow token budget reached");
     refresh(r);
     if (r->finished==r->count) return true;
+    /* Polling a completed model can spend the last token and unlock work
+     * on the same tick. Check before reserving its successor. */
+    if (get(r->opts,"token_budget") && r->tokens>=number(r->opts,"token_budget",0)) {
+        cancel_run(r,"workflow token budget reached");
+        return true;
+    }
     Pool *p=r->pool;
     if (!EQ(r->policy,"fifo")) sample_pool(p,r->root);
     Task *next=NULL;
@@ -167,7 +171,15 @@ J *summary(Run *r) {
     return D("counts",counts,"states",states,"peak_context",copy(r->peak),"tokens",N((double)r->tokens),
              "elapsed_ms",N((now()-r->started)*1000));
 }
+/* Convert monotonic deadlines to real time only at the persistence boundary.
+ * Rounding to a second here loses short receive timeouts across restarts. */
+static double realtime_now(void) {
+    struct timespec ts;
+    if (timespec_get(&ts,TIME_UTC)!=TIME_UTC) return (double)time(NULL);
+    return (double)ts.tv_sec+ts.tv_nsec*1e-9;
+}
 J *snapshot(Run *r) {
+    double offset=realtime_now()-now();
     J *rows=ARR();
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
@@ -175,13 +187,14 @@ J *snapshot(Run *r) {
         put(j,"spec",copy(t->spec)); put(j,"previous",N(t->previous));
         put(j,"recoveries",N(t->recoveries)); put(j,"step",N(t->step));
         put(j,"received",copy(t->received)); put(j,"tool",copy(t->tool));
-        double offset=(double)time(NULL)-now();
+        put(j,"resumed",B(t->resumed));
+        if (t->state==SUSPENDED) put(j,"paused",N(t->paused+offset));
         if (t->receive_until) put(j,"receive_until",N(t->receive_until+offset));
         if (t->deadline) put(j,"deadline",N(t->deadline+offset));
         add(rows,j);
     }
     return D("tasks",rows,"mail",copy(r->mail),"seq",N(r->seq),"tokens",N((double)r->tokens),
-             "peak",copy(r->peak),"wall",N(r->wall?r->wall-now()+time(NULL):0));
+             "peak",copy(r->peak),"wall",N(r->wall?r->wall+offset:0));
 }
 bool restore_run(Run *r,J *snap,char *e) {
     J *rows=get(snap,"tasks");
@@ -204,7 +217,7 @@ bool restore_run(Run *r,J *snap,char *e) {
     r->seq=(int)number(snap,"seq",0); r->tokens=(long long)number(snap,"tokens",0);
     drop(r->mail); r->mail=copy(get(snap,"mail"));
     drop(r->peak); r->peak=copy(get(snap,"peak"));
-    double offset=now()-time(NULL);
+    double offset=now()-realtime_now();
     if (number(snap,"wall",0)>0) r->wall=number(snap,"wall",0)+offset;
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
@@ -217,9 +230,12 @@ bool restore_run(Run *r,J *snap,char *e) {
         if (!cJSON_IsNull(get(j,"result"))) t->result=copy(get(j,"result"));
         snprintf(t->error,sizeof t->error,"%s",str(j,"error"));
         if (t->state>=SUCCEEDED) { r->finished++; context_free(r,&t->ctx); continue; }
-        t->ready=now(); t->paused=now();
+        t->ready=now(); t->paused=get(j,"paused")?number(j,"paused",0)+offset:now();
         if (t->peer && t->attempts) {
-            t->resumed=true; t->step=(int)number(j,"step",0);
+            State active=t->state==SUSPENDED?t->previous:t->state;
+            t->resumed=active==RUNNING || active==WAITING_MESSAGE ||
+                       (get(j,"resumed")?flag(j,"resumed"):!*t->error);
+            t->step=(int)number(j,"step",0);
             drop(t->received); t->received=copy(get(j,"received"));
             if (!cJSON_IsNull(get(j,"tool"))) t->tool=copy(get(j,"tool"));
             t->deadline=number(j,"deadline",0)+offset;

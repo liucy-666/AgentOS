@@ -1,5 +1,6 @@
 #include "agentos.h"
 #include <assert.h>
+#include <math.h>
 
 static J *drive(J *wf,J *opts,FILE *log) {
     Run r; Pool p; Error e={0};
@@ -54,6 +55,10 @@ static void scenarios(void) {
     assert(flag(get(get(states,"memory-probe"),"result"),"allocation_denied"));
     assert(strstr(str(get(states,"cpu-probe"),"error"),"-9"));
     drop(report);
+    report=drive(parse("{\"tasks\":[{\"id\":\"tool\",\"op\":\"sandbox\","
+        "\"args\":{\"workspace\":\"examples\",\"argv\":[\"true\"]}}]}"),OBJ(),NULL);
+    assert(strstr(str(get(get(report,"states"),"tool"),"error"),"requires delegated cgroup"));
+    drop(report);
 #endif
 }
 static void peers(void) {
@@ -74,6 +79,43 @@ static void peers(void) {
     r=drive(wf,D("workers",N(1),"peer_wait",S("block")),NULL);
     assert(number(get(r,"counts"),"FAILED",0)>0);
     drop(r);
+    const char *policies[]={"adaptive","aware",NULL};
+    for (int i=0;policies[i];i++) {
+        r=drive(load("examples/peer_review.json"),D("workers",N(2),"memory_mib",N(192),
+            "policy",S(policies[i]),"memory_pressure",N(0),"peer_wait",S("on-demand")),NULL);
+        assert(number(get(r,"counts"),"SUCCEEDED",0)==2);
+        drop(r);
+    }
+}
+static void checkpoint(void) {
+    Pool p; Run r; Error e={0};
+    pool_init(&p,1,96,1);
+    J *wf=load("examples/peer_review.json");
+    J *opts=D("policy",S("adaptive"),"durable",B(true),"wall_seconds",N(10));
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    assert(!tick(&r) && len(r.mail)==1 && p.busy==1);
+    Task *coder=lookup(&r,"coder");
+    assert(coder->step==1 && coder->attempts==1);
+    double wall=r.wall,deadline=coder->deadline;
+    J *snap=snapshot(&r);
+    char *data=encode(snap); drop(snap);
+    free_run(&r);
+    assert(!p.busy && !p.reserved);
+    delay_ms(40);
+    snap=parse(data); free(data);
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    assert(restore_run(&r,snap,e)); drop(snap);
+    coder=lookup(&r,"coder");
+    assert(fabs(r.wall-wall)<.015 && fabs(coder->deadline-deadline)<.015);
+    while (!tick(&r)) { assert(now()-r.started<5); delay_ms(1); }
+    Task *reviewer=lookup(&r,"reviewer");
+    assert(coder->state==SUCCEEDED && reviewer->state==SUCCEEDED);
+    assert(coder->attempts==1 && reviewer->attempts==1 && !len(r.mail));
+    assert(len(coder->received)==1 && len(reviewer->received)==2);
+    int sends=0;
+    EACH(row,r.pending) if (EQ(str(row,"event"),"peer_send")) sends++;
+    assert(sends==2 && !p.busy && !p.reserved);
+    free_run(&r); pool_free(&p); drop(wf); drop(opts);
 }
 static void context(void) {
     J *wf=parse("{\"context\":[\"0123456789\"],\"tasks\":[{\"id\":\"root\",\"op\":\"spawn\","
@@ -104,7 +146,7 @@ static void plans(void) {
     drop(reply); drop(good); drop(t.spec);
 }
 int main(void) {
-    validation(); scenarios(); peers(); context(); plans();
-    puts("PASS validation, atomic spawn, retries, limits, peer order, context, planner authorization");
+    validation(); scenarios(); peers(); checkpoint(); context(); plans();
+    puts("PASS validation, atomic spawn, retries, limits, pressure, peer order, checkpoint recovery, context, planner authorization");
     return 0;
 }
