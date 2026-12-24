@@ -120,6 +120,8 @@ build/client-example
 
 设置 `AGENTOS_MODEL_BASE_URL`、`AGENTOS_MODEL`，以及服务所需的 `AGENTOS_MODEL_API_KEY`。运行时在基础地址后添加 `/chat/completions`。也可使用本人所有、权限 `0600` 的普通文件 `${XDG_CONFIG_HOME:-$HOME/.config}/agentos/model.json`，键为 `base_url`、`model`、`api_key`。环境变量优先。`AGENTOS_MODEL_STREAM=1` 请求流式响应。可用 `AGENTOS_MODEL_BACKENDS` 提供逗号分隔的多个可信基础地址，环境变量中的密钥会用于这些地址。守护进程模式要在服务端配置模型。
 
+`AGENTOS_MODEL_CAPACITY` 按后端指定并发上限和可选的 KV 预留预算，`AGENTOS_KV_ROUTING` 控制前缀偏好。默认开启多前缀路由。模型任务可用 `args.max_output_tokens` 显式限制输出。用 `build/agentctl status | jq .inference` 查看各后端的占用、冷却和服务端缓存命中率。详见[配置与统计口径](inference.md)。
+
 ```bash
 build/agentos doctor
 build/agentos goal '概括这段代码如何处理重复行，并引用原文' \

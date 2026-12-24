@@ -41,6 +41,8 @@ static bool check_spec(J *s,int memory,char *e) {
     if (!get(s,"args")) put(s,"args",OBJ());
     J *a=get(s,"args");
     if (!unique(get(s,"deps")) || !isobj(a)) return reject(e,"%s: invalid dependencies or args",id);
+    if (one_of(op,MODEL_OPS) && get(a,"max_output_tokens") && !integer(get(a,"max_output_tokens"),1,1536))
+        return reject(e,"%s: invalid max_output_tokens",id);
     if (one_of(op,"model delegate context_summary")) {
         if (!nonblank(str(a,"goal")) || strlen(str(a,"goal"))>4096 ||
             (EQ(op,"delegate") && strlen(id)>92)) return reject(e,"%s: invalid model goal or id",id);
@@ -190,6 +192,7 @@ bool init_run(Run *r,Pool *pool,J *wf,J *opts,FILE *log,char *e) {
     struct timespec ts={0};
     timespec_get(&ts,TIME_UTC);
     snprintf(r->workflow_id,sizeof r->workflow_id,"local-%lld-%09ld",(long long)ts.tv_sec,ts.tv_nsec);
+    if (!pool->backends) return reject(e,"invalid model backends, AGENTOS_MODEL_CAPACITY or AGENTOS_KV_ROUTING");
     r->tasks=calloc(MAX_TASKS,sizeof(Task *));
     if (flag(opts,"durable")) r->pending=ARR();
     r->mail=ARR(); r->channels=OBJ(); r->opts=copy(opts);

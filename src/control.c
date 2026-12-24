@@ -23,6 +23,18 @@ static void top_table(J *reply) {
         if (number(a,"free_mib",-1)>=0) printf("  headroom=%.0f MiB",number(a,"free_mib",0));
         putchar('\n');
     }
+    J *inf=get(s,"inference");
+    if (isobj(inf)) {
+        printf("Model     slots=%.0f/%.0f  routing=%s\n",number(inf,"active",0),number(inf,"slots",0),str(inf,"routing"));
+        EACH(b,get(inf,"backends")) {
+            printf("  B%.0f      active=%.0f/%.0f  KV est=%.0f/",number(b,"backend",0),number(b,"active",0),
+                   number(b,"limit",0),number(b,"kv_reserved",0));
+            if (isnum(get(b,"kv_capacity"))) printf("%.0f",number(b,"kv_capacity",0)); else putchar('-');
+            if (isnum(get(b,"cache_hit_ratio"))) printf("  cache=%.1f%%",100*number(b,"cache_hit_ratio",0));
+            else fputs("  cache=n/a",stdout);
+            printf("  cooldown=%.0fms\n",number(b,"cooldown_ms",0));
+        }
+    }
     puts("WORKFLOW          POLICY    PEER WAIT  WORKERS    MiB   TOKENS  TASK STATES");
     EACH(row,get(reply,"workflows")) {
         printf("%-16s  %-8s  %-9s  %7.0f  %5.0f  %7.0f ",str(row,"id"),str(row,"policy"),

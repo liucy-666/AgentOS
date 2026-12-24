@@ -80,7 +80,7 @@ static J *execute(Run *r,Task *t) {
         Task *dep=lookup(r,text(k));
         put(deps,dep->id,copy(dep->result));
     }
-    const char *url=t->backend>=0?str(at(r->pool->backends,t->backend),"url"):NULL;
+    const char *url=backend_url(r->pool,t->backend);
     J *reply=operate(t,ctx,deps,url,*r->root!=0);
     drop(deps); drop(ctx);
     return reply;
@@ -147,6 +147,7 @@ static void handle(Run *r,Task *t,J *reply,int rc) {
         if (usage) {
             if (integer(get(usage,"total_tokens"),0,INT_MAX)) r->tokens+=(long long)number(usage,"total_tokens",0);
             put(usage,"workflow_tokens",N((double)r->tokens));
+            inference_feedback(r,t,usage);
             event(r,t,"model_usage",copy(usage));
         }
         Error e={0};
@@ -229,6 +230,7 @@ void launch_worker(Run *r,Task *t) {
 void dispatch(Run *r,const Choice *choice) {
     Task *t=choice->next;
     int mem=(int)number(t->spec,"memory_mib",96);
+    if (t->model && !route(r,t,true)) return;
     wait_reason(r,t,"","");
     t->held=true;
     r->last_grant=now();
@@ -239,11 +241,11 @@ void dispatch(Run *r,const Choice *choice) {
     Pool *p=r->pool;
     p->reserved+=mem; r->reserved+=mem;
     if (t->model) { p->models++; r->models++; }
-    route(r,t,true);
     t->dispatch_seq=r->seq+1;
     J *row=D("active",N(p->busy),"active_after",N(p->busy+1),
         "local_active",N(r->active+1),"local_reserved_mib",N(r->reserved),"reserved_mib",N(p->reserved),
         "model_slots_used",N(p->models),"pressure_avg10",D("memory",N(p->pressure),"cpu",N(p->cpu),"io",N(p->io)));
+    if (t->model) put(row,"inference",route_info(p,t));
     explain_choice(choice,row);
     event(r,t,"dispatch",row);
     p->busy++; r->active++;

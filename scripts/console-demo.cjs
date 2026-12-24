@@ -5,28 +5,39 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const binary = path.resolve(process.argv[2] || path.join(root, "build/agentos"));
+const Trace=require("../console/runtime.js");
 const cases = [
     ["多层依赖评审", "dependency_review", 1, "on-demand", 0],
     ["阻塞等待对照", "dependency_review", 1, "block", 1],
     ["双槽并行对照", "dependency_review", 2, "on-demand", 0],
     ["代码修复与重试", "unicode_repair", 3, "on-demand", 0],
     ["单槽评审 · 关闭继承", "priority_review", 1, "on-demand", 0, "off"],
-    ["单槽评审 · 开启继承", "priority_review", 1, "on-demand", 0, "on"]
+    ["单槽评审 · 开启继承", "priority_review", 1, "on-demand", 0, "on"],
+    ["推理路由 · 负载均衡", "inference_review", 1, "on-demand", 0, null, "off"],
+    ["推理路由 · 上次前缀", "inference_review", 1, "on-demand", 0, null, "last"],
+    ["推理路由 · 多前缀", "inference_review", 1, "on-demand", 0, null, "on"]
 ];
 const keys = new Set(("schema local_active local_reserved_mib seq segment event elapsed_ms id state previous attempt dispatch_seq policy peer_wait " +
     "priority_inheritance priority base_priority effective_priority oldest_ready without_inheritance inheritance_path " +
     "workers memory_mib model_slots op deps parent resource sender recipient channel reason blocked_by " +
     "path target busy_before busy_after reserved_before_mib reserved_after_mib active_after reserved_mib " +
     "model_slots_used limit returncode counts pid waited_ms bytes continuation").split(" "));
-const demos = cases.map(([title, name, workers, policy, expected, inheritance]) => {
+const demos = cases.map(([title, name, workers, policy, expected, inheritance, routing]) => {
+    const env={...process.env};
+    for (const k of ["AGENTOS_MODEL_BACKENDS","AGENTOS_MODEL_CAPACITY","AGENTOS_KV_ROUTING"]) delete env[k];
+    if (routing) Object.assign(env,{AGENTOS_MODEL_BACKENDS:"http://a.invalid,http://b.invalid",
+        AGENTOS_MODEL_CAPACITY:'[{"kv_tokens":512},{"kv_tokens":512}]',AGENTOS_KV_ROUTING:routing});
+    const stream=new Trace.Stream();
     const result = spawnSync(binary, ["run", "examples/"+name+".json", "--workers", String(workers),
         "--memory-mib", String(inheritance?512:Math.max(192,workers*96)), "--policy", "adaptive",
         ...(inheritance?["--priority-inheritance",inheritance]:[]),
-        "--peer-wait", policy, "--memory-pressure", "100", "--live"], {cwd:root,encoding:"utf8"});
+        "--peer-wait", policy, "--memory-pressure", "100", "--live"], {cwd:root,encoding:"utf8",env});
     if (result.status !== expected) throw new Error(result.error || result.stderr || result.stdout);
     const events = result.stderr.trim().split(/\r?\n/).map(line => {
         const raw = JSON.parse(line);
         const row = Object.fromEntries(Object.entries(raw).filter(([k]) => keys.has(k)));
+        stream.push(raw);
+        if (raw.inference) row.inference=stream.rows.at(-1).inference;
         row.elapsed_ms = Math.round(raw.elapsed_ms*100)/100;
         if (row.waited_ms != null) row.waited_ms = Math.round(row.waited_ms*100)/100;
         return row;

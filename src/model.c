@@ -1,5 +1,26 @@
 #include "agentos.h"
 #include <ctype.h>
+
+/* Retain measured token counts only. A missing or invalid cache counter is
+ * unknown, even if the response includes a prompt token count. */
+J *model_metrics(J *raw) {
+    J *u=OBJ(), *prompt=get(raw,"prompt_tokens");
+    EACH(v,raw) if (v->string && one_of(v->string,"prompt_tokens completion_tokens total_tokens") &&
+        integer(v,0,INT_MAX)) put(u,v->string,copy(v));
+    J *reasoning=get(get(raw,"completion_tokens_details"),"reasoning_tokens");
+    if (integer(reasoning,0,INT_MAX))
+        put(u,"completion_tokens_details",D("reasoning_tokens",copy(reasoning)));
+    J *hits=get(raw,"prompt_cache_hit_tokens");
+    if (!hits) hits=get(get(raw,"prompt_tokens_details"),"cached_tokens");
+    if (!hits) hits=get(raw,"cached_tokens");
+    bool measured=integer(prompt,1,INT_MAX) && integer(hits,0,prompt->valuedouble);
+    put(u,"cached_tokens",measured?copy(hits):NIL());
+    if (measured && get(raw,"prompt_cache_hit_tokens")) put(u,"prompt_cache_hit_tokens",copy(hits));
+    else if (measured && get(get(raw,"prompt_tokens_details"),"cached_tokens"))
+        put(u,"prompt_tokens_details",D("cached_tokens",copy(hits)));
+    return u;
+}
+
 #ifndef _WIN32
 #include <curl/curl.h>
 #include <sys/stat.h>
@@ -26,7 +47,12 @@ static J *settings(const char *backend) {
     const char *url=backend?backend:getenv("AGENTOS_MODEL_BASE_URL");
     const char *key=getenv("AGENTOS_MODEL_API_KEY"), *model=getenv("AGENTOS_MODEL");
     if (!url) url=str(cfg,"base_url");
-    if (!key) key=EQ(url,str(cfg,"base_url"))?str(cfg,"api_key"):"";
+    if (!key) {
+        const char *base=str(cfg,"base_url");
+        size_t n=strlen(base);
+        while (n && base[n-1]=='/') n--;
+        key=(EQ(url,base) || (strlen(url)==n && !strncmp(url,base,n)))?str(cfg,"api_key"):"";
+    }
     if (!model) model=str(cfg,"model");
     J *out=NULL;
     if ((!strncmp(url,"http://",7) || !strncmp(url,"https://",8)) && *model &&
@@ -44,7 +70,10 @@ J *configured_model(void) {
     if (!cfg && getenv("AGENTOS_MODEL_BACKENDS")) {
         char *s=format("%s",getenv("AGENTOS_MODEL_BACKENDS"));
         s[strcspn(s,",")]=0;
-        cfg=settings(s); free(s);
+        char *first=s+strspn(s," \t");
+        size_t n=strlen(first);
+        while (n && (first[n-1]==' ' || first[n-1]=='\t')) first[--n]=0;
+        cfg=settings(first); free(s);
     }
     J *name=copy(get(cfg,"model"));
     drop(cfg);
@@ -92,7 +121,7 @@ static char *decode(Response *res,J **usage) {
         }
         strcat(answer,part);
         if (*str(choice,"finish_reason") || !stream) done=true;
-        if (isobj(get(frame,"usage"))) { drop(*usage); *usage=copy(get(frame,"usage")); }
+        if (isobj(get(frame,"usage"))) { drop(*usage); *usage=model_metrics(get(frame,"usage")); }
         drop(frame);
     }
     if (!done || !answer[strspn(answer,"\r\n \t")]) { free(answer); return NULL; }
@@ -112,7 +141,8 @@ char *completion(Task *t,const char *backend,const char *system,J *payload,
     add(messages,D("role",S("user"),"content",S(input)));
     free(input);
     J *q=D("model",copy(get(cfg,"model")),"messages",messages);
-    put(q,deep?"max_tokens":"max_completion_tokens",N(deep?2048:1536));
+    put(q,deep?"max_tokens":"max_completion_tokens",
+        N(number(get(t->spec,"args"),"max_output_tokens",deep?2048:1536)));
     if (deep) put(q,"thinking",D("type",S("disabled")));
     if (structured) put(q,"response_format",D("type",S("json_object")));
     if (getenv("AGENTOS_MODEL_STREAM")?EQ(getenv("AGENTOS_MODEL_STREAM"),"1"):deep) {
@@ -145,14 +175,16 @@ char *completion(Task *t,const char *backend,const char *system,J *payload,
         else if (status==200) {
             answer=decode(&res,usage);
             if (!answer) reject(e,"invalid or oversized model response");
-            if (!*usage) *usage=OBJ();
+            if (!*usage) *usage=model_metrics(NULL);
+            if (answer) put(*usage,"http_status",N(status));
             put(*usage,"request_ms",N((now()-start)*1000));
             if (res.first) put(*usage,"ttft_ms",N((res.first-start)*1000));
             double visible=number(*usage,"completion_tokens",0)-number(get(*usage,"completion_tokens_details"),"reasoning_tokens",0);
             if (visible>1 && res.first && res.last>res.first)
                 put(*usage,"tpot_ms",N((res.last-res.first)*1000/(visible-1)));
-            double cached=number(*usage,"prompt_cache_hit_tokens",number(get(*usage,"prompt_tokens_details"),"cached_tokens",0));
-            put(*usage,"cached_tokens",N(cached));
+        } else if (status==429 || status==503) {
+            *usage=D("http_status",N(status),"request_ms",N((now()-start)*1000));
+            reject(e,"model endpoint returned HTTP %ld",status);
         } else if ((status==400 || status==422) && res.body &&
                    (strcasestr(res.body,"support") || strcasestr(res.body,"unknown") || strcasestr(res.body,"not allowed")) &&
                    ((get(q,"response_format") && strstr(res.body,"response_format")) ||
@@ -201,6 +233,8 @@ static bool indices(J *arr,int n) {
 }
 J *child_spec(Task *t,const char *id,const char *op,J *args,J *deps) {
     J *s=D("id",S(id),"op",S(op),"args",args,"deps",deps?deps:ARR());
+    J *cap=get(get(t->spec,"args"),"max_output_tokens");
+    if (cap && one_of(t->op,MODEL_OPS) && one_of(op,MODEL_OPS)) put(args,"max_output_tokens",copy(cap));
     EACH(v,t->spec) if (one_of(v->string,"cpu_seconds cpu_percent memory_mib timeout retries pids_max io_max"))
         put(s,v->string,copy(v));
     return s;

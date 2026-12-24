@@ -15,7 +15,7 @@ void event(Run *r,Task *t,const char *kind,J *row) {
         put(row,"id",S(t->id)); put(row,"attempt",N(t->attempts));
         if (t->dispatch_seq && !EQ(kind,"admission")) {
             put(row,"dispatch_seq",N(t->dispatch_seq));
-            if (t->model && one_of(t->op,"delegate model context_summary repository_propose")) {
+            if (t->model && one_of(t->op,MODEL_OPS)) {
                 char key[96];
                 snprintf(key,sizeof key,"%s/%d",r->workflow_id,t->dispatch_seq);
                 put(row,"model_request_id",S(key));
@@ -138,12 +138,7 @@ static const char *hard_limit(Run *r,Task *t,Task *yield) {
     if (p->busy-d>=p->workers) return "worker_slots";
     if (p->reserved-m+number(t->spec,"memory_mib",96)>p->memory) return "memory";
     if (t->model && (p->models-slot>=p->slots || r->models-slot>=r->max_models)) return "model_slots";
-    if (t->model && len(p->backends)) {
-        if (slot && yield->backend>=0) return NULL;
-        EACH(b,p->backends) if (!flag(b,"busy")) return NULL;
-        return "backend";
-    }
-    return NULL;
+    return t->model?inference_limit(p,t,yield):NULL;
 }
 bool admits(Run *r,Task *t,Task *yield) { return !hard_limit(r,t,yield); }
 const char *blocked_by(Run *r,Task *t,Task *yield) {
@@ -198,6 +193,14 @@ bool tick(Run *r) {
         return true;
     }
     Pool *p=r->pool;
+    /* A request that cannot fit even an empty backend must not wait forever.
+     * Dependencies are complete here, including after checkpoint restore. */
+    for (int i=0;i<r->count;i++) {
+        Task *t=r->tasks[i];
+        if (t->state==READY && t->model && !t->kv_estimate && !inference_prepare(p,t))
+            change(r,t,FAILED,"estimated request exceeds every backend KV budget");
+    }
+    if (r->finished==r->count) return true;
     if (!EQ(r->policy,"fifo")) sample_pool(p,r->root);
     Choice choice;
     choose_ready(r,&choice);

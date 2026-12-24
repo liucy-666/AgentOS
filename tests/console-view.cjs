@@ -36,6 +36,22 @@ for (let i=0;i<files.length;i++) {
     vm.runInContext(source,context,{filename:files[i]});
 }
 assert(!el("comparison").hidden);
+assert.match(el("title").textContent,/多前缀/);
+assert.match(el("compareTitle").textContent,/KV/);
+assert.match(el("metrics").innerHTML,/未上报/);
+assert.equal((el("schedules").innerHTML.match(/class="grant packet/g)||[]).length,21);
+assert.equal((el("schedules").innerHTML.match(/packet target/g)||[]).length,8);
+const packets=[...el("schedules").innerHTML.matchAll(/data-sample="(\d+)"[\s\S]*?data-jump="(\d+)"/g)];
+assert.equal(packets.length,3);
+for (const [,sample,jump] of packets) {
+    const button={dataset:{jump},closest(){return {dataset:{sample}};}};
+    el("schedules").onclick({target:{closest(){return button;}}});
+    assert.match(el("detail").innerHTML,/C2/);
+    assert.match(el("decision").innerHTML,/KV 预留/);
+    assert.match(el("decision").innerHTML,sample==="8"?/相同前缀改变了路由/:/按负载选择后端/);
+    assert(!/undefined|NaN/.test(el("decision").innerHTML));
+}
+el("demo").onchange({target:{value:"5"}});
 assert.match(el("title").textContent,/开启继承/);
 assert.match(el("schedules").innerHTML,/取数前插入 <b>3<\/b>/);
 assert.match(el("schedules").innerHTML,/取数前插入 <b>0<\/b>/);
@@ -56,4 +72,4 @@ el("demo").onchange({target:{value:"0"}});
 assert(el("comparison").hidden);
 el("focus").onclick();
 assert.match(el("decision").innerHTML,/沿依赖链让位/);
-console.log("PASS offline bundle integrity, comparison jumps, decision text and scenario switching");
+console.log("PASS offline bundle integrity, KV routing, comparison jumps, decision text and scenario switching");

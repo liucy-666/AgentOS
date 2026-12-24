@@ -1,0 +1,16 @@
+{
+  "context": [
+    "接口说明 A。请求携带工作流标识和任务序号。提交重复请求时核对输入，返回原来的工作流标识。读取事件时按序号向前推进，重连后从最后处理完成的位置继续。",
+    "调度记录 B。工作槽用于运行任务，接收方等待回信时可以让位。调度器需要确认下一步能够推进，再决定是否让位。暂停的任务需要保留原有的执行状态和剩余时间。",
+    "资源预算 C。模型请求需要工作槽、内存预留和模型槽。后端的并发上限可随限流事件变化。记录等待时间时需要区分后端忙碌、内存预算不足和工作流自身的并发约束。"
+  ],
+  "tasks": [
+    {"id":"A1","op":"read_context","resource":"model","context_indices":[0],"append":["评审任务 A1"]},
+    {"id":"A2","op":"read_context","resource":"model","context_indices":[0],"append":["评审任务 A2"]},
+    {"id":"B1","op":"read_context","resource":"model","context_indices":[1],"append":["评审任务 B1"]},
+    {"id":"C1","op":"read_context","resource":"model","context_indices":[2],"append":["评审任务 C1"]},
+    {"id":"A3","op":"read_context","resource":"model","context_indices":[0],"append":["评审任务 A3"]},
+    {"id":"B2","op":"read_context","resource":"model","context_indices":[1],"append":["评审任务 B2"]},
+    {"id":"C2","op":"read_context","resource":"model","context_indices":[2],"append":["评审任务 C2"]}
+  ]
+}

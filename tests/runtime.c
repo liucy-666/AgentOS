@@ -235,8 +235,7 @@ static void context(void) {
 static void prefix_routing(void) {
     Pool p; Run r; Error e={0};
     pool_init(&p,2,192,2);
-    drop(p.backends);
-    p.backends=parse("[{\"url\":\"first\",\"prefix\":[]},{\"url\":\"second\",\"prefix\":[]}]");
+    assert(inference_configure(&p,"http://first,http://second",NULL,NULL));
     J *wf=parse("{\"context\":[\"shared\",\"special\"],\"tasks\":["
         "{\"id\":\"short\",\"op\":\"read_context\",\"resource\":\"model\",\"context_indices\":[0]},"
         "{\"id\":\"long\",\"op\":\"read_context\",\"resource\":\"model\"}]}");

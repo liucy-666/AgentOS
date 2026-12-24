@@ -13,56 +13,6 @@
 #include <errno.h>
 #endif
 
-void pool_init(Pool *p,int workers,int memory,int slots) {
-    *p=(Pool){.workers=workers,.memory=memory,.slots=slots,.limit=workers,.free_mib=-1,
-              .events=-1,.reason="capacity",.backends=ARR()};
-    const char *urls=getenv("AGENTOS_MODEL_BACKENDS");
-    if (!urls) return;
-    char *buf=format("%s",urls);
-    for (char *s=strtok(buf,",");s;s=strtok(NULL,",")) {
-        while (*s==' ') s++;
-        if (*s) add(p->backends,D("url",S(s),"prefix",ARR()));
-    }
-    free(buf);
-}
-void pool_free(Pool *p) { drop(p->backends); }
-void route(Run *r,Task *t,bool acquire) {
-    if (!t->model || !len(r->pool->backends)) return;
-    if (!acquire && t->backend<0) return;
-    J *backends=r->pool->backends;
-    if (acquire) {
-        int best=-1,i=0;
-        EACH(b,backends) {
-            if (!flag(b,"busy")) {
-                int k=0;
-                J *prefix=get(b,"prefix");
-                while (k<t->ctx.count && k<len(prefix)) {
-                    Slice v=t->ctx.item[k];
-                    char key[128];
-                    snprintf(key,sizeof key,"%s:%zu:%zu",block_key(v.block),v.off,v.size);
-                    if (!EQ(key,text(at(prefix,k)))) break;
-                    k++;
-                }
-                if (k>best) { best=k; t->backend=i; }
-            }
-            i++;
-        }
-        if (t->backend>=0) put(at(backends,t->backend),"busy",B(true));
-    } else {
-        J *b=at(backends,t->backend);
-        put(b,"busy",B(false));
-        if (t->result) {
-            J *prefix=ARR();
-            for (int i=0;i<t->ctx.count;i++) {
-                Slice v=t->ctx.item[i];
-                char *key=format("%s:%zu:%zu",block_key(v.block),v.off,v.size);
-                add(prefix,S(key)); free(key);
-            }
-            put(b,"prefix",prefix);
-        }
-        t->backend=-1;
-    }
-}
 #ifndef _WIN32
 static double measure(const char *dir,const char *name) {
     char path[PATH_MAX];

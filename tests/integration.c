@@ -188,6 +188,8 @@ static void test_priority(void) {
 }
 static void test_service(void) {
     unsetenv("AGENTOS_CGROUP_ROOT");
+    unsetenv("AGENTOS_MODEL_CAPACITY");
+    unsetenv("AGENTOS_KV_ROUTING");
     unsetenv("AGENTOS_MODEL_BACKENDS");
     setenv("AGENTOS_MODEL","test-model",1);
     setenv("AGENTOS_MODEL_BASE_URL","http://localhost:9876/v1",1);
@@ -270,12 +272,15 @@ static void mock_server(int fd) {
         "{\"branches\":[{\"goal\":\"extract\",\"context\":[0],\"deps\":[]}]}",
         "{\"text\":\"ok\",\"evidence\":[{\"block\":0,\"quote\":\"HELLO\"},{\"block\":0,\"quote\":\"absent\"}],\"uncertainties\":[]}",
         "synthesized",
-        "{\"branches\":[{\"goal\":\"over budget\",\"context\":[],\"deps\":[]}]}"};
-    for (int i=0;i<5;i++) {
+        "{\"branches\":[{\"goal\":\"over budget\",\"context\":[],\"deps\":[]}]}",
+        "too busy","ok after reroute","same prefix"};
+    for (int i=0;i<8;i++) {
         int conn=accept(fd,NULL,NULL);
         assert(conn>=0);
         FILE *stream=fdopen(conn,"r");
         char header[2048]; unsigned n=0;
+        assert(fgets(header,sizeof header,stream));
+        if (i>=5) assert(strstr(header,i==5?"/v1/a/chat/completions ":"/v1/b/chat/completions "));
         while (fgets(header,sizeof header,stream) && !EQ(header,"\r\n")) {
             if (!strncasecmp(header,"Content-Length:",15)) n=(unsigned)atoi(header+15);
         }
@@ -287,6 +292,7 @@ static void mock_server(int fd) {
         assert(q && payload);
         if (i==0 || i==2) assert(get(q,"response_format"));
         if (i==1) assert(!get(q,"response_format"));
+        if (i>=5) assert(number(q,"max_completion_tokens",0)==64);
         if (i==2) assert(EQ(str(payload,"original_goal"),"original input") && len(get(payload,"context"))==1);
         if (i==3) {
             J *report=get(get(payload,"dependencies"),"planner.1");
@@ -296,12 +302,61 @@ static void mock_server(int fd) {
         J *choices=ARR();
         add(choices,D("message",D("content",S(answers[i])),"finish_reason",S("stop")));
         J *reply=D("choices",choices,"usage",D("total_tokens",N(12)));
+        if (i>=6) put(get(reply,"usage"),"prompt_tokens",N(8));
+        if (i==6) put(get(reply,"usage"),"prompt_tokens_details",D("cached_tokens",N(4)));
         char *raw=encode(reply);
         dprintf(conn,"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-                i?"200 OK":"400 Bad Request",strlen(raw),raw);
+                i==5?"429 Too Many Requests":i?"200 OK":"400 Bad Request",strlen(raw),raw);
         free(raw); drop(reply); fclose(stream);
     }
     _exit(0);
+}
+static void test_backend_retry(const char *url) {
+    char *urls=format("%s/a,%s/b",url,url);
+    setenv("AGENTOS_MODEL_BACKENDS",urls,1);
+    free(urls);
+    setenv("AGENTOS_MODEL_CAPACITY","[{\"slots\":2,\"kv_tokens\":512},{\"slots\":2,\"kv_tokens\":512}]",1);
+    setenv("AGENTOS_KV_ROUTING","on",1);
+    FILE *f=fopen(flow,"w"); assert(f);
+    fputs("{\"context\":[\"shared text\"],\"tasks\":["
+        "{\"id\":\"one\",\"op\":\"model\",\"args\":{\"goal\":\"one\",\"max_output_tokens\":64},\"retries\":1},"
+        "{\"id\":\"two\",\"op\":\"model\",\"args\":{\"goal\":\"two\",\"max_output_tokens\":64},\"deps\":[\"one\"]}]}",f);
+    fclose(f);
+    start_service();
+    char *id=CTL(0,"submit",flow,"--id-only","--policy","adaptive");
+    id[strcspn(id,"\r\n")]=0;
+    free(CTL(0,"wait",id,"--timeout","8"));
+    char *out=CTL(0,"watch",id),*cursor=NULL;
+    int dispatches=0,usages=0;
+    for (char *line=strtok_r(out,"\n",&cursor);line;line=strtok_r(NULL,"\n",&cursor)) {
+        J *ev=parse(line);
+        assert(ev && !strstr(line,"127.0.0.1"));
+        if (EQ(str(ev,"event"),"dispatch")) {
+            J *r=get(ev,"inference");
+            assert(number(r,"backend",-1)==(dispatches?1:0));
+            assert(number(r,"kv_reserved",0)==number(r,"kv_estimate",-1));
+            assert(number(r,"prefix_bytes",-1)==(dispatches==2?11:0));
+            dispatches++;
+        } else if (EQ(str(ev,"event"),"model_usage")) {
+            if (!usages) assert(number(ev,"http_status",0)==429 && number(ev,"backend_limit",0)==1);
+            if (usages==1) assert(number(ev,"cached_tokens",-1)==4);
+            if (usages==2) assert(cJSON_IsNull(get(ev,"cached_tokens")));
+            usages++;
+        }
+        drop(ev);
+    }
+    assert(dispatches==3 && usages==3);
+    free(out); free(id);
+    J *status=decoded(CTL(0,"status")), *backends=get(get(status,"inference"),"backends");
+    assert(len(backends)==2 && number(at(backends,0),"overloads",0)==1);
+    assert(number(at(backends,1),"cache_hit_ratio",0)==.5);
+    assert(number(at(backends,1),"measured_prompt_tokens",0)==8);
+    EACH(b,backends) assert(!number(b,"active",1) && !number(b,"kv_reserved",1));
+    drop(status);
+    out=CTL(0,"top","--once");
+    assert(strstr(out,"cache=50.0%") && !strstr(out,"127.0.0.1")); free(out);
+    stop_service();
+    puts("PASS HTTP 429 reroute, output cap, successful prefix reuse, measured cache counters and daemon cleanup");
 }
 static void test_model(void) {
     int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
@@ -324,6 +379,7 @@ static void test_model(void) {
     assert(number(budget,"tokens",0)==12 && EQ(str(child,"state"),"CANCELLED"));
     assert(number(child,"attempts",-1)==0 && number(get(budget,"counts"),"CANCELLED",0)==2);
     drop(budget); free(s);
+    test_backend_retry(url);
     int status;
     assert(waitpid(server,&status,0)==server && !status);
     s=CLI(0,"inspect",events,"planner.1"); assert(strstr(s,"unmatched_evidence")); free(s);

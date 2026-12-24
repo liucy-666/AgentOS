@@ -33,4 +33,15 @@ jq -es '
 ' "$out/priority.jsonl"
 build/agentreport csv "$out/priority.jsonl" > "$out/priority.csv"
 build/agentreport html "$out/priority.jsonl" > "$out/priority.html"
+for mode in off last on; do
+  build/agentbench inference --kv-routing "$mode" --repeat 10
+done | tee "$out/inference.jsonl"
+jq -es '
+  length==3 and all(.[]; .completed==10 and .failed==0 and .routed_requests==70 and
+    .cache_hit_ratio==null and .cached_tokens==null and .measured_prompt_tokens==0) and
+  map(.kv_routing)==["off","last","on"] and map(.prefix_matches)==[10,30,40] and
+  map(.affinity_routes)==[0,10,20]
+' "$out/inference.jsonl"
+build/agentreport csv "$out/inference.jsonl" > "$out/inference.csv"
+build/agentreport html "$out/inference.jsonl" > "$out/inference.html"
 echo "AgentOS C acceptance passed"

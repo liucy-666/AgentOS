@@ -6,7 +6,8 @@ const Trace = (() => {
         "channel blocked_by target model_request_id resource without_inheritance").split(" ");
     const numbers = ("schema segment seq elapsed_ms attempt dispatch_seq local_active local_reserved_mib workers memory_mib model_slots pid active_after " +
         "busy_before busy_after reserved_mib reserved_before_mib reserved_after_mib model_slots_used limit " +
-        "returncode waited_ms bytes workflow_tokens priority base_priority effective_priority").split(" ");
+        "returncode waited_ms bytes workflow_tokens priority base_priority effective_priority " +
+        "http_status backend backend_limit cooldown_ms prompt_tokens cached_tokens ttft_ms request_ms").split(" ");
 
     // Copy an allowlist only. A state event can also contain an entire task result.
     function clean(e) {
@@ -15,6 +16,18 @@ const Trace = (() => {
         const row = {};
         for (const k of strings) if (typeof e[k] === "string") row[k] = e[k].slice(0, 256);
         for (const k of numbers) if (Number.isFinite(e[k])) row[k] = e[k];
+        const r=e.inference;
+        if (e.event==="dispatch" && r && ["off","last","on"].includes(r.routing)) {
+            const keys=["backend","active","limit","slots","kv_estimate","kv_reserved","prefix_bytes"];
+            if (keys.every(k=>Number.isSafeInteger(r[k]) && r[k]>=0)) {
+                row.inference={routing:r.routing,affinity:r.affinity===true};
+                for (const k of keys) row.inference[k]=r[k];
+                if (Number.isSafeInteger(r.kv_capacity) && r.kv_capacity>0) row.inference.kv_capacity=r.kv_capacity;
+            }
+        }
+        if (!Number.isSafeInteger(row.prompt_tokens) || row.prompt_tokens<=0 ||
+            !Number.isSafeInteger(row.cached_tokens) || row.cached_tokens<0 ||
+            row.cached_tokens>row.prompt_tokens) delete row.cached_tokens;
         for (const k of ["priority_inheritance","oldest_ready"]) if (typeof e[k]==="boolean") row[k]=e[k];
         for (const k of ["deps","path","inheritance_path"]) {
             if (Array.isArray(e[k])) row[k] = e[k].filter(v=>typeof v==="string").slice(0,1024).map(v=>v.slice(0,256));
@@ -74,6 +87,7 @@ const Trace = (() => {
         const tasks=new Map(), links=new Map(), decisions=[];
         const handoffs=[], pending=new Map();
         let dispatches=0, sent=0, received=0, busy=0, reserved=0, retries=0, models=0, cap=rows[0]?.workers;
+        const inference={routed:0,matches:0,cached:0,prompt:0};
         let segment=0, done=false;
         function transition(t, state, event, index) {
             const label = t.reason || state;
@@ -112,7 +126,19 @@ const Trace = (() => {
                 t.blocker=e.blocked_by||"";
                 transition(t,t.state,e,i);
                 break;
+            case "model_usage":
+                if (e.cached_tokens!=null) {
+                    inference.cached+=e.cached_tokens;
+                    inference.prompt+=e.prompt_tokens;
+                }
+                t.usage=e;
+                break;
             case "dispatch":
+                t.route=e.inference; t.usage=null;
+                if (t.route) {
+                    inference.routed++;
+                    if (t.route.prefix_bytes) inference.matches++;
+                }
                 if (t.runs.length && e.attempt>t.runs.at(-1).attempt) retries++;
                 for (const [waiter,h] of pending) if (h.target===e.id) {
                     h.grant=e; h.gap=dispatches-h.start;
@@ -147,7 +173,7 @@ const Trace = (() => {
         const success=all.filter(t=>t.state==="SUCCEEDED").length;
         const failed=all.filter(t=>["FAILED","CANCELLED","SKIPPED"].includes(t.state)).length;
         return {tasks,all,links:[...links.values()],decisions,handoffs,dispatches,sent,received,retries,
-                success,failed,done,busy,reserved,cap,models,segment};
+                success,failed,done,busy,reserved,cap,models,segment,inference};
     }
 
     function graph(view) {

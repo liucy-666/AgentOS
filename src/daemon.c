@@ -246,6 +246,7 @@ static J *overview(Service *s,bool top) {
     put(status,"memory_mib",N(p->memory)); put(status,"reserved_mib",N(p->reserved));
     put(status,"active_workflows",N(s->active)); put(status,"pid",N(getpid()));
     put(status,"model_slots",N(p->slots));
+    put(status,"inference",inference_status(p));
     put(status,"adaptive",D("limit",N(p->limit),"reason",S(p->reason),"free_mib",N(p->free_mib)));
     if (!top) return status;
     J *items=ARR();
@@ -478,6 +479,10 @@ int daemon_cli(int argc,char **argv) {
     int slots=(int)number(o,"model_slots",workers<2?1:2);
     if (local>workers || slots>workers) goto end;
     pool_init(&s->pool,workers,(int)number(o,"memory_mib",768),slots);
+    if (!s->pool.backends) {
+        fprintf(stderr,"invalid model backends, AGENTOS_MODEL_CAPACITY or AGENTOS_KV_ROUTING\n");
+        goto end;
+    }
     put(o,"workers",N(local)); put(o,"model_slots",N(slots));
     lock1=private_lock(sock); lock2=private_lock(db);
     if (lock1<0 || lock2<0) { fprintf(stderr,"use private user-owned directories and one daemon per database/socket\n"); goto end; }

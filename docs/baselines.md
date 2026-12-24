@@ -28,6 +28,10 @@ build/agentreport html "$out/results.jsonl" > "$out/summary.html"
 
 默认采用 `adaptive`、2 个工作槽、512 MiB、并发 1、重复 1 轮。`priority` 默认使用 1 个工作槽。`--workers` 限制同一资源池内同时运行的任务数，`--concurrency` 限制同时推进的工作流数，`--repeat` 重复整套输入。比较策略时固定 `--peer-wait`，避免把让位策略的差异算入调度收益。`--memory-mib` 控制调度器预留容量。硬件、内核、CPU 负载和资源组配置也会影响耗时。
 
+## 推理路由对照
+
+`build/agentbench inference --kv-routing on --repeat 10` 执行 10 轮相互独立的离线回放。切换为 `off` 和 `last` 比较纯负载均衡与只查看上次前缀。三个模式使用统一的近期历史窗口统计匹配。详见[实验步骤、统计口径和预期结果](inference.md)。
+
 ## 单槽优先级对照
 
 两次命令运行同一份[七任务输入](../examples/priority_review.json)。保持工作槽、内存、按需让位、老化和后台工作量一致，只切换优先级继承。
@@ -95,7 +99,7 @@ build/agentbench retail --data build/data --trial 1 --concurrency 2
 
 - `throughput` 是成功工作流数除以整批运行秒数。`p50_ms`、`p95_ms` 和 `p99_ms` 对已完成工作流按耗时排序后取相应位置。尚未开始的用例排队时间不计入单次工作流延迟。
 - `within_1s` 到 `within_5s` 是各期限内完成的数量。比较按期完成比例时使用 `offered` 作分母，同时报告 `failed`。
-- `worker_launches` 是实际启动的执行进程数。消息步骤可以在调度器内完成。`max_child_rss_kib` 为子进程的最大驻留集，不能代替整机峰值内存。`cache_hit_ratio` 缺少模型输入令牌统计时为空。
+- `worker_launches` 是实际启动的执行进程数。消息步骤可以在调度器内完成。`max_child_rss_kib` 为子进程的最大驻留集，不能代替整机峰值内存。`cache_hit_ratio` 只统计同时上报有效输入和命中数的请求，以输入 tokens 加权。缺少有效样本时为空。
 
 ## 适用范围与历史数据
 

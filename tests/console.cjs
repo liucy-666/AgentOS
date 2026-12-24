@@ -6,7 +6,7 @@ const assert=require("node:assert/strict");
 const Trace=require("../console/runtime.js");
 const data=fs.readFileSync(path.join(__dirname,"../console/demo.js"),"utf8");
 const demos=JSON.parse(data.slice(data.indexOf("["),data.lastIndexOf("]")+1));
-assert.equal(demos.length,6);
+assert.equal(demos.length,9);
 const views=demos.map(({events})=>{
     const text=events.map(e=>JSON.stringify(e)).join("\r\n");
     const offline=new Trace.Stream(), live=new Trace.Stream();
@@ -26,6 +26,23 @@ const views=demos.map(({events})=>{
     return state;
 });
 const [single,blocked,dual,repair,off,on]=views;
+assert.deepEqual(views.slice(6).map(v=>v.inference.matches),[1,3,4]);
+for (const v of views.slice(6)) {
+    assert.equal(v.success,7);
+    assert.equal(v.inference.routed,7);
+    assert.equal(v.inference.prompt,0);
+}
+const inf=new Trace.Stream();
+inf.push({event:"spawn",id:"x",seq:1});
+inf.push({event:"dispatch",id:"x",seq:2,inference:{backend:0,active:1,limit:2,slots:2,
+    kv_estimate:128,kv_reserved:128,kv_capacity:512,prefix_bytes:12,affinity:true,routing:"on",url:"secret",hash:"secret"}});
+inf.push({event:"model_usage",id:"x",seq:3,cached_tokens:8,prompt_tokens:10,api_key:"secret"});
+inf.push({event:"model_usage",id:"x",seq:4,cached_tokens:0,prompt_tokens:30});
+inf.push({event:"model_usage",id:"x",seq:5,cached_tokens:31,prompt_tokens:30});
+inf.push({event:"model_usage",id:"x",seq:6,prompt_tokens:60});
+assert.deepEqual(Trace.replay(inf.rows).inference,{routed:1,matches:1,cached:8,prompt:40});
+assert.equal(Trace.replay(inf.rows,1).inference.prompt,0);
+assert(!JSON.stringify(inf.rows).includes("secret"));
 for (const v of [off,on]) {
     assert.equal(v.success,7);
     assert.equal(v.dispatches,8);
@@ -68,4 +85,4 @@ const old=new Trace.Stream();
 old.append('{"event":"run","seq":1}\n{"event":"spawn","id":"test","seq":2}\n'+
     '{"event":"state","seq":3,"id":"test","state":"SUCCEEDED"}\n{"event":"complete","seq":4}',true);
 assert.equal(Trace.replay(old.rows).success,1);
-console.log("PASS console: six C traces, priority comparison, split lines, resume, redaction, legacy format and replay");
+console.log("PASS console: nine C traces, KV telemetry, priority comparison, split lines, resume, redaction, legacy format and replay");

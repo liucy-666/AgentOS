@@ -29,7 +29,7 @@ const labels = new Map(Object.entries({lead:"组长","batch-1":"后台 1","batch
 const stateNames = new Map(Object.entries({READY:"就绪",WAITING:"等依赖",WAITING_MESSAGE:"等消息",RUNNING:"执行中",
     SUSPENDED:"已暂停",SUCCEEDED:"已完成",FAILED:"失败",SKIPPED:"已跳过",CANCELLED:"已取消"}));
 const reasons = new Map(Object.entries({dependency:"等待前置任务",priority:"按优先级排队",workflow_slots:"工作流槽位已满",worker_slots:"全局槽位已满",
-    memory:"内存预算不足",model_slots:"推理槽位已满",backend:"模型后端繁忙",message:"等待回信",memory_pressure:"内存压力限流",
+    memory:"内存预算不足",model_slots:"推理槽位已满",backend:"模型后端繁忙",kv_capacity:"KV 预算不足",backend_cooldown:"模型后端限流中",message:"等待回信",memory_pressure:"内存压力限流",
     pressure:"资源压力限流",headroom:"内存余量不足",capacity:"容量允许",recovery:"容量恢复中",always:"等待即让位"}));
 const policies = new Map([["on-demand","按需让位"],["block","阻塞等待"],["always","等待即让位"]]);
 const name = id => labels.get(id)||id||"—";
@@ -53,8 +53,36 @@ const samples=demos.flatMap((d,i)=>{
     if (!handoff) return [];
     return [{i,h:handoff,reply:run.tasks.get(handoff.waiter).replyMs,on:s.rows[0].priority_inheritance,grants:s.rows.filter(e=>e.event==="dispatch")}];
 });
+const modeNames={off:"负载均衡",last:"上次前缀",on:"多前缀"};
+const routes=demos.flatMap((d,i)=>{
+    if (d.source!=="inference_review.json") return [];
+    const s=new Trace.Stream();
+    d.events.forEach(e=>s.push(e));
+    const grants=s.rows.filter(e=>e.inference);
+    return [{i,grants,mode:grants[0].inference.routing}];
+});
+function routeLane({i,grants,mode}) {
+    const steps=grants.map(({seq,id,inference:r})=>{
+        const label=id+" → B"+r.backend+" · "+r.prefix_bytes+" B 相同前缀";
+        return '<button class="grant packet'+(r.prefix_bytes?" target":"")+'" data-jump="'+seq+
+            '" title="'+esc(label)+'" aria-label="'+esc(modeNames[mode]+" · "+label)+'">'+
+            '<strong>'+esc(id)+'</strong><span>B'+r.backend+'</span></button>';
+    }).join("");
+    const matched=grants.filter(e=>e.inference.prefix_bytes>0).length;
+    const bytes=grants.reduce((n,e)=>n+e.inference.prefix_bytes,0);
+    return '<div class="schedule" data-sample="'+i+'"><button class="variant" data-jump="'+grants.at(-1).seq+'">'+
+        '<i></i>'+modeNames[mode]+'</button><div class="grants">'+steps+'</div>'+
+        '<span class="gap">前缀匹配 <b>'+matched+'</b> / '+grants.length+'</span>'+
+        '<span class="gap">相同前缀 <b>'+bytes+'</b> B</span></div>';
+}
 function buildComparison() {
-    $("schedules").innerHTML=samples.map(({i,h,on,grants,reply})=>{
+    const here=({i})=>String(i)===$("demo").value;
+    const kv=routes.some(here);
+    $("comparison").hidden=!isDemo || !(kv || samples.some(here));
+    if ($("comparison").hidden) return;
+    $("compareTitle").textContent=kv?"KV 前缀路由对照":"单槽调度对照";
+    $("compareNote").textContent=kv?"离线模拟 · 绿色表示后端有相同前缀 · 点击 C2 查看选择依据":"两次完整回放 · 点击任务定位到该次调度";
+    $("schedules").innerHTML=kv?routes.map(routeLane).join(""):samples.map(({i,h,on,grants,reply})=>{
         const mode=on?"开启继承":"关闭继承";
         const steps=grants.map(e=>{
             const role=e.seq===h.grant.seq?"target":e.seq>h.seq && e.seq<h.grant.seq?"intervening":"";
@@ -89,14 +117,16 @@ function setSource(s,t,info,demo=false) {
     stop(); notice(); stream=s; rows=s.rows; title=t; fileInfo=info; isDemo=demo;
     $("filter").value="all"; page=0; chosen=""; userChoice=false;
     if (!demo) $("demo").value="";
-    $("comparison").hidden=!demo || !samples.some(d=>String(d.i)===$("demo").value);
+    buildComparison();
     $("graph").scrollLeft=0;
     rebuild();
 }
 function rebuild() {
     full=Trace.replay(rows);
     const handoffGrants=new Set(full.handoffs.filter(h=>h.grant && (h.gap || h.grant.without_inheritance)).map(h=>h.grant.seq));
-    keyRows=rows.filter(e=>handoffGrants.has(e.seq) || e.event==="peer_yield" || e.event==="recovered" ||
+    keyRows=rows.filter(e=>e.inference || (e.event==="model_usage" && (e.cooldown_ms || e.cached_tokens!=null)) ||
+        (e.event.startsWith("wait_") && e.event!=="wait_end" && ["kv_capacity","backend_cooldown","backend"].includes(e.reason)) ||
+        handoffGrants.has(e.seq) || e.event==="peer_yield" || e.event==="recovered" ||
         (e.event==="state" && e.state==="FAILED") || (e.event==="dispatch" && e.attempt>1));
     if (!keyRows.length) keyRows=rows.filter(e=>e.event==="peer_wait_start");
     if (!keyRows.length) keyRows=rows.filter(e=>e.event==="dispatch");
@@ -109,7 +139,7 @@ function example(index) {
     d.events.forEach(e=>s.push(e));
     stopFollowing();
     $("demo").value=String(index);
-    $("axis").value=d.source==="priority_review.json"?"event":"time";
+    $("axis").value=["priority_review.json","inference_review.json"].includes(d.source)?"event":"time";
     setSource(s,d.title,(d.platform==="win32"?"Windows":"Linux")+" · "+d.source,true);
 }
 function keyAt() { return keyRows.findLast(e=>e.seq<=pos+1); }
@@ -146,6 +176,11 @@ function metrics() {
     $("fileInfo").textContent=fileInfo+" · "+rows.length+" 条事件"+(stream.workflow?" · "+stream.workflow:"");
     const stats=[["check","成功任务",view.success,"/ "+view.all.length],["dispatch","调度次数",view.dispatches,"次"],
         ["mail","已收消息",view.received,"/ "+view.sent],["yield","主动让位",view.decisions.length,"次"],["time","运行耗时",ms(current.time),"ms"]];
+    const inf=view.inference;
+    if (inf.routed || inf.prompt) {
+        stats[2]=["memory","前缀匹配",inf.matches,"/ "+inf.routed];
+        stats[3]=["cpu","服务端命中率",inf.prompt?ms(100*inf.cached/inf.prompt):"—",inf.prompt?"%":"未上报"];
+    }
     $("metrics").innerHTML=stats.map(([key,label,value,unit])=>'<div class="cell"><div class="tile">'+icon(key)+'</div><div><span>'+label+
         '</span><b>'+value+'</b><small>'+unit+'</small></div></div>').join("");
     const known=current.event==="complete"||current.event==="run"||rows[0].schema===2||isDemo||rows.some(e=>e.event==="slot_release");
@@ -274,7 +309,8 @@ function explain(e) {
         case "wait_end": return why(e.reason)+"结束 · "+ms(e.waited_ms||0)+" ms";
         case "peer_wait_start": return "等待"+(e.sender?name(e.sender):"通道")+"回复";
         case "priority": return "调整基础优先级为 "+e.priority;
-        case "dispatch": return e.inheritance_path?.length?"继承优先级 "+e.base_priority+" → "+e.effective_priority+
+        case "dispatch": return e.inference?"后端 B"+e.inference.backend+" · 预留 "+e.inference.kv_estimate+
+            " tokens · 前缀 "+e.inference.prefix_bytes+" B":e.inheritance_path?.length?"继承优先级 "+e.base_priority+" → "+e.effective_priority+
             (e.without_inheritance?" · 原候选 "+name(e.without_inheritance):""):e.oldest_ready?"优先调度等待最久的就绪任务":
             "分配工作槽 · 预留 "+(e.reserved_mib??"—")+" MiB";
         case "slot_release": return "释放工作槽 · 仍占用 "+e.active_after+" 个";
@@ -285,7 +321,8 @@ function explain(e) {
         case "peer_restored": return "恢复通信进度";
         case "complete": return "工作流结束";
         case "run": return "启动工作流";
-        case "model_usage": return "累计 "+(e.workflow_tokens??"—")+" tokens";
+        case "model_usage": return e.cooldown_ms?"HTTP "+e.http_status+" · B"+e.backend+" 冷却 "+e.cooldown_ms+" ms":
+            (e.cached_tokens!=null?"缓存命中 "+e.cached_tokens+" / "+e.prompt_tokens:"缓存未上报")+" · 累计 "+(e.workflow_tokens??"—")+" tokens";
         default: return "—";
     }
 }
@@ -295,7 +332,22 @@ function decision() {
     let headline="执行进度", text=explain(current), extra="", tone="active";
     const isDispatch=k?.event==="dispatch";
     const handoff=isDispatch && view.handoffs.find(h=>h.grant?.seq===k.seq);
-    if (isDispatch && k.inheritance_path?.length) {
+    if (k?.inference) {
+        const r=k.inference;
+        headline=r.affinity?"相同前缀改变了路由":"按负载选择后端";
+        tone=r.prefix_bytes?"ok":"active";
+        text=name(k.id)+" 分配到 B"+r.backend+"。"+(r.prefix_bytes?"该后端最近处理过 "+r.prefix_bytes+" 字节的相同前缀。":"近期没有匹配的上下文前缀。")+
+            "本次仍按 "+r.kv_estimate+" tokens 预留。"+(isDemo?"离线回放只测路由，未调用模型。":"缓存命中量以服务端计数为准。");
+        extra='<div class="compare"><span>并发 <b>'+r.active+' / '+r.limit+'</b></span><span>KV 预留 <b>'+
+            r.kv_reserved+' / '+(r.kv_capacity??"—")+'</b></span></div>';
+    } else if (k?.event==="model_usage") {
+        headline=k.cooldown_ms?"推理后端限流":"服务端缓存计数";
+        tone=k.cooldown_ms?"pending":"active";
+        text=explain(k)+"。"+(k.cooldown_ms?"冷却期间跳过该后端，当前并发上限为 "+k.backend_limit+"。":"按服务端上报的输入 tokens 加权统计。");
+    } else if (k?.event.startsWith("wait_") && k.event!=="peer_wait_start") {
+        headline=why(k.reason); tone="pending";
+        text=name(k.id)+" 等待可用的推理容量，期间没有为该请求预订新工作槽。";
+    } else if (isDispatch && k.inheritance_path?.length) {
         headline="沿等待关系继承优先级"; tone="ok";
         text=name(k.id)+"的优先级在这次调度中从 "+k.base_priority+" 提升到 "+k.effective_priority+"。"+
             (k.without_inheritance?"按同一时刻的基础优先级排序，原本会选"+name(k.without_inheritance)+"。":"");
@@ -339,6 +391,10 @@ function inspect() {
         pair("任务标识",t.id)+pair("操作",t.op)+pair("尝试 / 调度",t.attempt+" / "+t.count)+
         '<dt>调度序号</dt><dd>'+(runs||"—")+'</dd>'+pair("已等待",ms(elapsed)+" ms")+
         (t.reason?pair("等待原因",why(t.reason)+(t.blocker?" · "+t.blocker:"")):"")+
+        (t.route?pair("后端 / 策略","B"+t.route.backend+" · "+modeNames[t.route.routing])+
+            pair("预计 KV 占用",t.route.kv_estimate+" tokens")+pair("相同前缀",t.route.prefix_bytes+" B"):"")+
+        (t.usage?pair("服务端缓存命中",t.usage.cached_tokens!=null?t.usage.cached_tokens+" / "+t.usage.prompt_tokens:"未上报")+
+            (t.usage.ttft_ms!=null?pair("首个 token",ms(t.usage.ttft_ms)+" ms"):""):"")+
         (last?.base!=null?pair("上次调度 · 基础 / 有效",last.base+" / "+last.effective):"")+
         (t.priority!=null?pair("基础优先级",t.priority):"")+pair("前置依赖",t.deps.join("、")||"无")+pair(t.pid?"进程 PID":"最近 PID",t.lastPid??"—")+
         (t.exit!=null?pair("退出码",t.exit):"")+(t.cgroup?pair("cgroup","已采集"):"")+
@@ -481,6 +537,5 @@ document.addEventListener("click",e=>{
     }
 });
 window.addEventListener("resize",()=>{if (rows.length) topology();});
-buildComparison();
-example(samples.find(d=>d.on)?.i??0);
+example(routes.find(d=>d.mode==="on")?.i??samples.find(d=>d.on)?.i??0);
 })();

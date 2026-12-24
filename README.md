@@ -2,11 +2,23 @@
 
 AgentOS 是一个运行在 Linux 用户态的多 Agent 运行时。你可以用 JSON 描述任务、依赖和消息通道，也可以让模型根据目标生成计划。调度器在工作槽、内存和模型并发预算内执行任务，记录事件，并支持从 SQLite 检查点恢复工作流。
 
-[运行时控制台](docs/console.md) · [使用指南](docs/user-guide.md) · [运行时设计](docs/architecture.md) · [调度策略](docs/adaptive.md) · [基准复现](docs/baselines.md) · [Telecom 回放](docs/telecom.md) · [验收](docs/verification.md) · [演示提纲](docs/defense.md)
+[运行时控制台](docs/console.md) · [使用指南](docs/user-guide.md) · [运行时设计](docs/architecture.md) · [调度策略](docs/adaptive.md) · [推理容量与 KV Cache](docs/inference.md) · [基准复现](docs/baselines.md) · [Telecom 回放](docs/telecom.md) · [验收](docs/verification.md) · [演示提纲](docs/defense.md)
 
 ## 打开本地控制台
 
-在浏览器中打开 [console/index.html](console/index.html)，无需启动服务。默认显示两次单槽评审的调度顺序。点击「关闭继承」和「开启继承」两行里的「取数」，比较组长让位后插入的后台任务数，并查看有效优先级沿依赖链传递的路径。支持导入 JSONL、实时跟随、逐步回放和单文件打包，详见[演示与采集指南](docs/console.md)。
+在浏览器中打开 [console/index.html](console/index.html)，无需启动服务。默认展示三组推理路由。逐行点击 C2，查看同一个请求被送到哪个后端、是否有相同前缀以及预留多少容量。切换到「单槽评审」可以对比优先级继承。支持导入 JSONL、实时跟随、逐步回放和单文件打包，详见[演示与采集指南](docs/console.md)。
+
+## 推理请求发给谁
+
+先检查每个后端的并发与 KV 预算，再在负载接近的候选中优先选择有相同上下文前缀的后端。下面的离线对照使用两个逻辑后端，无需密钥。
+
+```bash
+for mode in off last on; do
+  build/agentbench inference --kv-routing "$mode" --repeat 10
+done
+```
+
+每组 70 次请求中，匹配到近期前缀的请求分别为 10、30 和 40 次。服务端实测的缓存命中率另行统计，离线样例中为空。后端配置、过载退让、统计口径和示例见[推理容量与 KV Cache 路由](docs/inference.md)。
 
 ## 从一个工作槽运行三个 Agent
 

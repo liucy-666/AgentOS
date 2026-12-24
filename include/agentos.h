@@ -10,6 +10,7 @@
 #include "cJSON.h"
 #include "agentos_client.h"
 
+#define MODEL_OPS "delegate model context_summary repository_propose"
 #define MAX_TASKS 1024
 #define MAX_BLOCKS 128
 #define MAX_PAYLOAD (16u * 1024 * 1024)
@@ -88,6 +89,8 @@ typedef struct Task {
     double terminate_at;
     J *reply;
     int backend;
+    uint64_t kv_estimate, prefix_bytes;
+    bool affinity;
 } Task;
 
 typedef struct {
@@ -97,7 +100,8 @@ typedef struct {
     unsigned samples[2];
     long events;
     const char *reason;
-    J *backends;
+    struct Backend *backends;
+    int backend_count, history;
     /* Set only by the benchmark executable for its built-in C workload. */
     J *(*experiment)(Task *);
 } Pool;
@@ -162,7 +166,14 @@ void sample_pool(Pool *, const char *);
 int allowance(Run *, Task *);
 void pool_init(Pool *, int, int, int);
 void pool_free(Pool *);
-void route(Run *, Task *, bool);
+bool inference_configure(Pool *, const char *, const char *, const char *);
+const char *backend_url(Pool *, int);
+const char *inference_limit(Pool *, Task *, Task *);
+bool inference_prepare(Pool *, Task *);
+bool route(Run *, Task *, bool);
+J *route_info(Pool *, Task *);
+J *inference_status(Pool *);
+void inference_feedback(Run *, Task *, J *);
 J *doctor(const char *);
 bool group_valid(const char *);
 bool group_enter(Run *, Task *, char *);
@@ -174,6 +185,7 @@ J *operate(Task *, J *, J *, const char *, bool);
 J *model_job(Task *, J *, J *, const char *, bool);
 bool configured(void);
 J *configured_model(void);
+J *model_metrics(J *);
 typedef struct {
     char bytes[2][TOOL_LIMIT+1];
     size_t size[2];

@@ -7,16 +7,19 @@ static const char *columns[]={"suite","policy","peer_wait","slots","memory_mib",
     "logical_bytes","stored_bytes","cache_hit_ratio","compression","trial",
     "within_1s","within_2s","within_4s","within_5s","priority_inheritance",
     "targeted_yields","matched_handoffs","immediate_handoffs","intervening_dispatches",
-    "inherited_dispatches","changed_picks","timed_replies","lead_wait_p50_ms","lead_wait_p95_ms",NULL};
+    "inherited_dispatches","changed_picks","timed_replies","lead_wait_p50_ms","lead_wait_p95_ms",
+    "kv_routing","routed_requests","prefix_matches","prefix_bytes","affinity_routes","backend_waits",
+    "measured_prompt_tokens","cached_tokens",NULL};
 static void cell(const char *s,bool html,bool header) {
     if (!html) { fputs(s,stdout); return; }
     const char *tag=header?"th":"td";
     printf("<%s>%s</%s>",tag,s,tag);
 }
 static bool valid(J *r) {
-    return one_of(str(r,"suite"),"telecom retail peer priority context pressure repair workflow repository") &&
+    return one_of(str(r,"suite"),"telecom retail peer priority inference context pressure repair workflow repository") &&
         one_of(str(r,"policy"),"fifo aware adaptive") &&
         one_of(str(r,"peer_wait"),"always block on-demand") &&
+        (!get(r,"kv_routing") || one_of(str(r,"kv_routing"),"off last on")) &&
         (!get(r,"priority_inheritance") || cJSON_IsBool(get(r,"priority_inheritance"))) &&
         (!get(r,"compression") || cJSON_IsBool(get(r,"compression"))) &&
         (!get(r,"trial") || integer(get(r,"trial"),0,INT_MAX)) &&
@@ -33,7 +36,7 @@ static void row(J *r,bool html) {
         if (i && !html) putchar(',');
         J *v=get(r,columns[i]);
         if (!r) cell(columns[i],html,true);
-        else if (i<3) cell(text(v),html,false);
+        else if (i<3 || EQ(columns[i],"kv_routing")) cell(text(v),html,false);
         else if (cJSON_IsBool(v)) cell(cJSON_IsTrue(v)?"true":"false",html,false);
         else {
             char buf[64]="";

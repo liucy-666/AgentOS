@@ -5,7 +5,7 @@
 #endif
 
 typedef struct {
-    const char *suite,*dir,*policy,*wait,*workflow;
+    const char *suite,*dir,*policy,*wait,*workflow,*routing;
     int slots,mem,concurrency,repeat,trial;
     bool compress,inherit,explicit_inherit;
 } Options;
@@ -86,7 +86,8 @@ static J *dataset(const Options *o) {
     bool retail=EQ(o->suite,"retail");
     if (!retail && !EQ(o->suite,"telecom")) {
         J *a=ARR(), *wf=EQ(o->suite,"context")?shared_context():EQ(o->suite,"pressure")?pressure_workload():
-            load(o->workflow?o->workflow:EQ(o->suite,"priority")?"examples/priority_review.json":
+            load(o->workflow?o->workflow:EQ(o->suite,"inference")?"examples/inference_review.json":
+            EQ(o->suite,"priority")?"examples/priority_review.json":
             EQ(o->suite,"peer")?"examples/peer_review.json":
             EQ(o->suite,"repository")?"examples/repository_repair.json":"examples/unicode_repair.json");
         if (!wf) { drop(a); return NULL; }
@@ -148,7 +149,9 @@ static int run(const Options *o) {
     Tracker *trackers=calloc((size_t)o->concurrency,sizeof *trackers);
     ScheduleStats scheduling={0};
     int started=0,done=0,ok=0,delivered=0,yields=0,peak=0,launches=0,calls=0,checks=0,matches=0;
-    double hit=0,prompt=0,stored=0,logical=0;
+    double hit=0,prompt=0,stored=0,logical=0,prefix=0;
+    int routed=0,matches_kv=0,affinities=0,capacity_waits=0;
+    bool inference=EQ(o->suite,"inference");
     double begin=now();
     int rc=0;
     if (!ms || !runs || !ids || !trackers || (priority && !replies)) { rc=2; goto cleanup; }
@@ -161,6 +164,12 @@ static int run(const Options *o) {
                 tr->n=tr->dispatched=0;
                 tr->waiting_since=tr->reply_ms=-1;
                 Error e={0}; ids[c]=started++;
+                /* The offline fixture starts cold on every repeat, even
+                 * when the operator normally uses a remote model. */
+                if (inference && !inference_configure(&p,"http://a.invalid,http://b.invalid",
+                    "[{\"kv_tokens\":512},{\"kv_tokens\":512}]",o->routing)) {
+                    rc=2; goto cleanup;
+                }
                 if (!init_run(r,&p,at(cases,ids[c]%len(cases)),opts,NULL,e)) {
                     fprintf(stderr,"benchmark: %s\n",e); rc=2; goto cleanup;
                 }
@@ -180,7 +189,19 @@ static int run(const Options *o) {
                 if (EQ(kind,"peer_recv")) delivered++;
                 if (EQ(kind,"peer_yield")) yields++;
                 if (EQ(kind,"worker_start")) launches++;
-                if (EQ(kind,"model_usage")) {
+                if (EQ(kind,"dispatch") && number(ev,"active_after",0)>peak)
+                    peak=(int)number(ev,"active_after",0);
+                if (EQ(kind,"dispatch") && get(ev,"inference")) {
+                    J *route=get(ev,"inference");
+                    double bytes=number(route,"prefix_bytes",0);
+                    routed++; prefix+=bytes; matches_kv+=bytes>0;
+                    affinities+=flag(route,"affinity");
+                    if (number(route,"active",0)>number(route,"limit",0) ||
+                        number(route,"kv_reserved",0)>number(route,"kv_capacity",1e15)) { rc=1; goto cleanup; }
+                }
+                if (one_of(kind,"wait_begin wait_change") &&
+                    one_of(str(ev,"reason"),"kv_capacity backend backend_cooldown")) capacity_waits++;
+                if (EQ(kind,"model_usage") && isnum(get(ev,"cached_tokens"))) {
                     hit+=number(ev,"cached_tokens",0); prompt+=number(ev,"prompt_tokens",0);
                 }
                 if (EQ(kind,"admission") && (number(ev,"active",0)>=number(ev,"limit",0) ||
@@ -217,6 +238,14 @@ static int run(const Options *o) {
         "p95_ms",percentile(ms,ok,.95),"p99_ms",percentile(ms,ok,.99),"worker_launches",N(launches),
         "peak_slots",N(peak),"messages",N(delivered),"yields",N(yields),"logical_bytes",N(logical),
         "stored_bytes",N(stored),"cache_hit_ratio",prompt?N(hit/prompt):NIL());
+    if (routed) {
+        put(report,"kv_routing",S(p.history==0?"off":p.history==1?"last":"on"));
+        put(report,"routed_requests",N(routed)); put(report,"prefix_matches",N(matches_kv));
+        put(report,"prefix_bytes",N(prefix)); put(report,"affinity_routes",N(affinities));
+        put(report,"backend_waits",N(capacity_waits));
+        put(report,"measured_prompt_tokens",N(prompt));
+        put(report,"cached_tokens",prompt?N(hit):NIL());
+    }
     if (priority) {
         qsort(replies,(size_t)timed,sizeof *replies,cmp);
         put(report,"timed_replies",N(timed));
@@ -263,15 +292,15 @@ cleanup:
 }
 int main(int argc,char **argv) {
     if (argc<2 || EQ(argv[1],"--help")) {
-        puts("agentbench context|peer|priority|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
+        puts("agentbench context|peer|priority|inference|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
              "  [--data DIR] [--trial N] [--workers N] [--memory-mib N] [--policy fifo|aware|adaptive]\n"
-             "  [--priority-inheritance on|off] [--peer-wait block|always|on-demand] [--repeat N] [--concurrency N] [--no-compression]");
+             "  [--kv-routing off|last|on] [--priority-inheritance on|off] [--peer-wait block|always|on-demand] [--repeat N] [--concurrency N] [--no-compression]");
         return argc<2?2:0;
     }
     Options o={.suite=argv[1],.dir="build/data",.policy="adaptive",.slots=2,.mem=512,
                .concurrency=1,.repeat=1,.compress=true};
-    if (EQ(o.suite,"priority")) o.slots=1;
-    if (!one_of(o.suite,"context peer priority pressure repair repository workflow telecom retail")) return 2;
+    if (one_of(o.suite,"priority inference")) o.slots=1;
+    if (!one_of(o.suite,"context peer priority inference pressure repair repository workflow telecom retail")) return 2;
     for (int i=2;i<argc;i++) {
         const char *k=argv[i];
         if (EQ(k,"--no-compression")) { o.compress=false; continue; }
@@ -281,6 +310,10 @@ int main(int argc,char **argv) {
         else if (EQ(k,"--file")) o.workflow=v;
         else if (EQ(k,"--policy")) o.policy=v;
         else if (EQ(k,"--peer-wait")) o.wait=v;
+        else if (EQ(k,"--kv-routing")) {
+            if (!EQ(o.suite,"inference") || o.routing || !one_of(v,"off last on")) return 2;
+            o.routing=v;
+        }
         else if (EQ(k,"--priority-inheritance")) {
             if (o.explicit_inherit || !one_of(v,"on off")) return 2;
             o.explicit_inherit=true; o.inherit=EQ(v,"on");
@@ -297,5 +330,8 @@ int main(int argc,char **argv) {
         }
     }
     if ((EQ(o.suite,"workflow") && !o.workflow) || (o.workflow && !EQ(o.suite,"workflow"))) return 2;
+    if (EQ(o.suite,"inference") && (o.slots!=1 || o.concurrency!=1)) {
+        fputs("inference uses one worker and one workflow at a time\n",stderr); return 2;
+    }
     return run(&o);
 }

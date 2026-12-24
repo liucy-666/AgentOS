@@ -128,3 +128,9 @@ dialog::backdrop{background:#0e25325c}dialog form{float:right}dialog p{margin:10
 }
 .independent{display:flex;align-items:center;justify-content:center;gap:9px;flex-wrap:wrap;padding:12px;color:var(--muted);font-size:12px;border-top:1px dashed var(--stroke)}
 .independent button{min-height:31px;font-size:12px;padding:0 10px}.independent button.selected{border-color:var(--teal);background:#f1fbf8}
+.packet{min-height:39px;gap:6px;line-height:1.15}
+.packet strong{font:600 13px var(--mono)}
+.packet span{font:500 11px var(--mono);border:1px solid #bfcdd9;border-radius:5px;padding:2px 4px}
+.packet.target span{border-color:#78cbb4;background:#e7fbf4}
+.schedule:has(.packet) .variant{min-width:92px;justify-content:flex-start}
+@media(max-width:620px){.packet{min-height:32px;gap:4px}}
