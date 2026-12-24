@@ -108,18 +108,22 @@ void cancel_run(Run *r,const char *why) {
 }
 bool control(Run *r,Task *t,const char *op,int priority,char *e) {
     if (!t || t->state>=SUCCEEDED) return reject(e,"no active task");
+    if (t->terminate_at) return reject(e,"task cancellation in progress");
     if (EQ(op,"kill")) {
-        stop_worker(r,t); release(r,t); change(r,t,CANCELLED,"killed by client");
+        if (t->pid>0) { request_termination(r,t); return true; }
+        release(r,t); change(r,t,CANCELLED,"killed by client");
     } else if (EQ(op,"reprioritize") && priority>=-10 && priority<=10) {
         put(t->spec,"priority",N(priority)); event(r,t,"priority",D("priority",N(priority)));
     } else if (EQ(op,"pause") && t->state!=SUSPENDED) {
         t->previous=t->state; t->paused=now();
-        worker_signal(t,true); change(r,t,SUSPENDED,NULL);
+        if (!worker_signal(t,true)) return reject(e,"could not pause worker");
+        change(r,t,SUSPENDED,NULL);
     } else if (EQ(op,"resume") && t->state==SUSPENDED) {
+        if (!worker_signal(t,false)) return reject(e,"could not resume worker");
         double elapsed=now()-t->paused;
         t->deadline+=elapsed;
         if (t->receive_until) t->receive_until+=elapsed;
-        worker_signal(t,false); change(r,t,t->previous,NULL);
+        change(r,t,t->previous,NULL);
     } else return reject(e,"invalid operation or task state");
     return true;
 }
@@ -174,6 +178,7 @@ static bool refresh(Run *r) {
     bool changed=false;
     for (int i=0;i<r->count;i++) {
         Task *t=r->tasks[i];
+        if (t->terminate_at) { work_poll(r,t); continue; }
         if (t->state==RUNNING || t->state==WAITING_MESSAGE || (t->state==READY && t->resumed)) {
             if (now()>=t->deadline) { fail_task(r,t,"worker timed out"); changed=true; continue; }
             if (t->receive_until && now()>=t->receive_until) {
@@ -268,6 +273,7 @@ J *snapshot(Run *r) {
         put(j,"recoveries",N(t->recoveries)); put(j,"step",N(t->step));
         put(j,"received",copy(t->received)); put(j,"tool",copy(t->tool));
         put(j,"resumed",B(t->resumed));
+        if (t->terminate_at) put(j,"cancel_requested",B(true));
         if (t->wake_target) put(j,"wake_target",S(t->wake_target->id));
         if (*t->wait_reason) put(j,"wait_since",N(t->wait_since+offset));
         if (t->state==SUSPENDED) put(j,"paused",N(t->paused+offset));
@@ -319,6 +325,7 @@ bool restore_run(Run *r,J *snap,char *e) {
         if (!cJSON_IsNull(get(j,"result"))) t->result=copy(get(j,"result"));
         snprintf(t->error,sizeof t->error,"%s",str(j,"error"));
         if (t->state>=SUCCEEDED) { r->finished++; context_free(r,&t->ctx); continue; }
+        if (flag(j,"cancel_requested")) { change(r,t,CANCELLED,"killed by client"); continue; }
         t->ready=now(); t->paused=get(j,"paused")?number(j,"paused",0)+offset:now();
         if (t->peer && t->attempts) {
             State active=t->state==SUSPENDED?t->previous:t->state;

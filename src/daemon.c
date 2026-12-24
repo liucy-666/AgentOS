@@ -23,7 +23,7 @@ typedef struct {
     char *buf;
     size_t size,offset;
     J *request;
-    bool again;
+    bool again, killing;
     double deadline;
 } Client;
 static volatile sig_atomic_t stopping;
@@ -93,7 +93,51 @@ static bool persist(Service *s,Job *job,bool done) {
     if (!ok) { sql(s,"ROLLBACK"); stopping=1; }
     drop(result); return ok;
 }
+/* Group ownership is committed independently of the next scheduling
+ * checkpoint. The child is still waiting on its start socket at CONFIRM. */
+static bool track_group(void *ctx,const char *id,const char *root,const char *name,
+                        uint64_t inode,GroupAction action) {
+    Service *s=ctx;
+    const char *q=action==GROUP_RESERVE?
+        "INSERT INTO worker_groups(id,root,name,inode) VALUES(?1,?2,?3,0)":
+        action==GROUP_CONFIRM?
+        "UPDATE worker_groups SET inode=?4 WHERE id=?1 AND root=?2 AND name=?3 AND inode=0":
+        "DELETE FROM worker_groups WHERE id=?1 AND root=?2 AND name=?3";
+    sqlite3_stmt *st=prepare(s,q,id);
+    if (!st) return false;
+    sqlite3_bind_text(st,2,root,-1,SQLITE_TRANSIENT);
+    sqlite3_bind_text(st,3,name,-1,SQLITE_TRANSIENT);
+    if (action==GROUP_CONFIRM) sqlite3_bind_int64(st,4,(sqlite3_int64)inode);
+    bool ok=sqlite3_step(st)==SQLITE_DONE && sqlite3_changes(s->db)==1;
+    sqlite3_finalize(st);
+    return ok;
+}
+static void bind_job(Service *s,Job *job) {
+    Run *r=&job->run;
+    snprintf(r->workflow_id,sizeof r->workflow_id,"%s",job->id);
+    r->track_group=track_group; r->registry=s;
+}
+static bool recover_groups(Service *s) {
+    const char *root=str(s->defaults,"cgroup_root");
+    for (;;) {
+        sqlite3_stmt *st=prepare(s,"SELECT id,root,name,inode FROM worker_groups LIMIT 1",NULL);
+        if (!st) return false;
+        int rc=sqlite3_step(st);
+        if (rc!=SQLITE_ROW) { sqlite3_finalize(st); return rc==SQLITE_DONE; }
+        char *id=strdup(col(st,0)), *name=strdup(col(st,2));
+        uint64_t inode=(uint64_t)sqlite3_column_int64(st,3);
+        bool owned=id && name && strlen(id)==16 && strspn(id,"0123456789abcdef")==16 &&
+            *root && EQ(root,col(st,1));
+        sqlite3_finalize(st);
+        bool ok=owned && drain_group(root,id,name,inode) && track_group(s,id,root,name,0,GROUP_FORGET);
+        if (!ok) fprintf(stderr,"recovery: cannot verify or drain worker cgroup under current delegation\n");
+        else fprintf(stderr,"recovery: reconciled %s\n",name);
+        free(id); free(name);
+        if (!ok) return false;
+    }
+}
 static bool recover(Service *s) {
+    if (!recover_groups(s)) return false;
     sqlite3_stmt *st=prepare(s,"SELECT id,wf,opts,snap FROM jobs WHERE status='RUNNING' ORDER BY created",NULL);
     while (sqlite3_step(st)==SQLITE_ROW) {
         int i=vacant(s);
@@ -107,8 +151,11 @@ static bool recover(Service *s) {
         Error e={0};
         bool ok=init_run(&job->run,&s->pool,wf,opts,NULL,e);
         if (ok) {
-            snprintf(job->run.workflow_id,sizeof job->run.workflow_id,"%s",job->id);
-            ok=restore_run(&job->run,snap,e);
+            bind_job(s,job);
+            if (strlen(job->id)!=16 || strspn(job->id,"0123456789abcdef")!=16 ||
+                (get(snap,"workflow_id") && !EQ(str(snap,"workflow_id"),job->id)))
+                ok=reject(e,"workflow id mismatch");
+            else ok=restore_run(&job->run,snap,e);
         }
         drop(wf); drop(opts); drop(snap);
         if (!ok) {
@@ -147,7 +194,7 @@ static J *submit(Service *s,J *q,bool validate) {
             bool same=cJSON_Compare(w,wf,1) && cJSON_Compare(o,opts,1);
             drop(w); drop(o);
             if (!same || !validate) {
-                J *out=same?D("id",S(col(st,0)),"status",S(col(st,1))):failure("request_id conflict");
+                J *out=same?D("id",S(col(st,0)),"status",S(col(st,1)),"reused",B(true)):failure("request_id conflict");
                 sqlite3_finalize(st); drop(opts); return out;
             }
         }
@@ -167,7 +214,7 @@ static J *submit(Service *s,J *q,bool validate) {
     unsigned char rnd[8]; sqlite3_randomness(sizeof rnd,rnd);
     for (int k=0;k<8;k++) sprintf(job->id+2*k,"%02x",rnd[k]);
     /* The daemon assigns the public id only after validation and deduplication. */
-    snprintf(job->run.workflow_id,sizeof job->run.workflow_id,"%s",job->id);
+    bind_job(s,job);
     EACH(ev,job->run.pending) put(ev,"workflow_id",S(job->id));
     bool ok=sql(s,"BEGIN IMMEDIATE");
     if (ok) {
@@ -208,7 +255,7 @@ static J *overview(Service *s,bool top) {
     }
     return D("status",status,"workflows",items);
 }
-static J *handle(Service *s,J *q) {
+static J *handle(Service *s,J *q,bool *killing) {
     const char *op=str(q,"op"), *id=str(q,"workflow_id");
     if (one_of(op,"submit validate")) return submit(s,q,EQ(op,"validate"));
     if (one_of(op,"status top")) return overview(s,EQ(op,"top"));
@@ -219,6 +266,11 @@ static J *handle(Service *s,J *q) {
         sqlite3_finalize(st); return a;
     }
     Job *job=find(s,id);
+    if (*killing) {
+        Task *t=job?lookup(&job->run,str(q,"task_id")):NULL;
+        if (t && t->terminate_at) return NULL;
+        return D("state",S("CANCELLED"));
+    }
     if (EQ(op,"watch")) {
         if (get(q,"after") && !integer(get(q,"after"),0,INT_MAX)) return failure("invalid event cursor");
         sqlite3_stmt *st=prepare(s,"SELECT data FROM events WHERE id=?1 AND seq>?2 ORDER BY seq LIMIT 1",id);
@@ -241,6 +293,7 @@ static J *handle(Service *s,J *q) {
         int priority=integer(get(q,"priority"),-10,10)?get(q,"priority")->valueint:99;
         if (!control(&job->run,t,op,priority,e)) return failure("%s",e);
         if (!persist(s,job,false)) return failure("database error");
+        if (t->terminate_at) { *killing=true; return NULL; }
         return D("state",S(state_name(t->state)));
     }
     sqlite3_stmt *st=prepare(s,"SELECT status,answer,snap FROM jobs WHERE id=?1",id);
@@ -282,7 +335,7 @@ static void service_client(Service *s,Client *c) {
     if (!c->buf) {
         char ch;
         if (recv(c->fd,&ch,1,MSG_PEEK)==0) { close_client(c); return; }
-        J *out=handle(s,c->request);
+        J *out=handle(s,c->request,&c->killing);
         if (!out) return;
         c->again=EQ(str(c->request,"op"),"watch") && get(out,"event");
         /* A successful inspect also carries an error field for a failed task.
@@ -410,7 +463,9 @@ int daemon_cli(int argc,char **argv) {
     }
     if (root && *root) {
         if (!group_valid(root)) { fprintf(stderr,"delegated cgroup required\n"); goto end; }
-        put(o,"cgroup_root",S(root));
+        char resolved[PATH_MAX];
+        if (!realpath(root,resolved)) goto end;
+        put(o,"cgroup_root",S(resolved));
     }
     int workers=(int)number(o,"workers",4), local=(int)number(o,"per_workflow_workers",workers<2?1:2);
     int slots=(int)number(o,"model_slots",workers<2?1:2);
@@ -426,6 +481,7 @@ int daemon_cli(int argc,char **argv) {
         !sql(s,"PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
             "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,request_id TEXT UNIQUE,wf TEXT NOT NULL,"
             "opts TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL,snap TEXT,answer TEXT);"
+            "CREATE TABLE IF NOT EXISTS worker_groups(id TEXT NOT NULL,root TEXT NOT NULL,name TEXT PRIMARY KEY,inode INTEGER NOT NULL);"
             "CREATE TABLE IF NOT EXISTS events(id TEXT,seq INTEGER,data TEXT NOT NULL,PRIMARY KEY(id,seq));")) goto end;
     listener=unix_socket(sock,true);
     if (listener<0 || chmod(sock,0600)) { perror(sock); goto end; }

@@ -2,6 +2,8 @@
 #include <math.h>
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <sys/random.h>
+#include <fcntl.h>
 #ifdef __linux__
 #include <linux/magic.h>
 #include <sys/vfs.h>
@@ -82,11 +84,12 @@ static double psi(const char *root,const char *type) {
 }
 static bool set_rule(const char *dir,const char *key,const char *value) {
     char path[PATH_MAX];
-    snprintf(path,sizeof path,"%s/%s",dir,key);
-    FILE *f=fopen(path,"w");
-    if (!f) return false;
-    bool ok=fputs(value,f)>=0;
-    return fclose(f)==0 && ok;
+    int n=snprintf(path,sizeof path,"%s/%s",dir,key);
+    if (n<0 || (size_t)n>=sizeof path) return false;
+    int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return false;
+    bool ok=write(fd,value,strlen(value))==(ssize_t)strlen(value);
+    return close(fd)==0 && ok;
 }
 #endif
 void sample_pool(Pool *p,const char *root) {
@@ -170,30 +173,95 @@ bool group_valid(const char *root) {
     (void)root; return false;
 #endif
 }
-bool group_enter(Task *t,const char *root,char *e) {
 #ifndef _WIN32
+/* The daemon journals a random name before mkdir and its kernel inode
+ * before moving a worker. An unconfirmed intent may only remove an empty
+ * directory. The database never supplies an absolute path to kill. */
+bool drain_group(const char *root,const char *id,const char *name,uint64_t inode) {
+    char prefix[96];
+    int n=snprintf(prefix,sizeof prefix,"agentos-%s-",id);
+    if (!*id || n<0 || (size_t)n>=sizeof prefix || strncmp(name,prefix,(size_t)n) ||
+        strchr(name,'/') || strlen(name+n)!=16 || strspn(name+n,"0123456789abcdef")!=16 ||
+        !group_valid(root)) return false;
+    int base=open(root,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_RDONLY);
+    if (base<0) return false;
+    int fd=openat(base,name,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_RDONLY);
+    if (fd<0) { bool gone=errno==ENOENT; close(base); return gone; }
+    struct stat st;
+    bool ok=false;
+    if (fstat(fd,&st) || (inode && inode!=(uint64_t)st.st_ino)) goto end;
+    if (inode) {
+        int ctl=openat(fd,"cgroup.kill",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+        if (ctl>=0) {
+            ssize_t len=write(ctl,"1",1);
+            close(ctl);
+            if (len!=1 && errno!=ENOENT) goto end;
+        } else if (errno!=ENOENT) goto end;
+    }
+    for (int i=0;i<50;i++) {
+        struct stat current;
+        if (fstatat(base,name,&current,AT_SYMLINK_NOFOLLOW)) { ok=errno==ENOENT; break; }
+        if (current.st_ino!=st.st_ino || current.st_dev!=st.st_dev) break;
+        if (!unlinkat(base,name,AT_REMOVEDIR) || errno==ENOENT) { ok=true; break; }
+        if (errno!=EBUSY || !inode) break;
+        delay_ms(5);
+    }
+end:
+    close(fd); close(base);
+    return ok;
+}
+static bool record_group(Run *r,const char *name,uint64_t inode,GroupAction action) {
+    return !r->track_group || r->track_group(r->registry,r->workflow_id,r->root,name,inode,action);
+}
+#endif
+bool group_enter(Run *r,Task *t,char *e) {
+#ifndef _WIN32
+    const char *root=r->root;
     if (!*root) return true;
     if (!group_valid(root)) return reject(e,"requires a delegated cgroup v2 root");
-    char *path=format("%s/agentos-%d-%d",root,(int)getpid(),t->pid);
-    if (mkdir(path,0700)) { free(path); return reject(e,"cannot create worker cgroup"); }
+    uint64_t nonce=0;
+    if (getrandom(&nonce,sizeof nonce,0)!=sizeof nonce) return reject(e,"worker cgroup identity unavailable");
+    char name[112];
+    snprintf(name,sizeof name,"agentos-%s-%016llx",r->workflow_id,(unsigned long long)nonce);
+    char *path=format("%s/%s",root,name);
+    if (!path || strlen(path)+32>=PATH_MAX || !record_group(r,name,0,GROUP_RESERVE)) {
+        free(path); return reject(e,"cannot reserve worker cgroup");
+    }
+    if (mkdir(path,0700)) {
+        record_group(r,name,0,GROUP_FORGET);
+        free(path); return reject(e,"cannot create worker cgroup");
+    }
     t->group=path;
-    char cpu[60],mem[60],pid[40],max[40];
+    struct stat st;
+    if (lstat(path,&st) || !S_ISDIR(st.st_mode) ||
+        !record_group(r,name,(uint64_t)st.st_ino,GROUP_CONFIRM))
+        return reject(e,"cannot journal worker cgroup");
+    t->group_inode=(uint64_t)st.st_ino;
+    char cpu[60],mem[60],high[60],pid[40],max[40];
+    long long bytes=(long long)number(t->spec,"memory_mib",96)*MIB;
     snprintf(cpu,sizeof cpu,"%d 100000",(int)number(t->spec,"cpu_percent",100)*1000);
-    snprintf(mem,sizeof mem,"%.0f",number(t->spec,"memory_mib",96)*MIB);
+    snprintf(mem,sizeof mem,"%lld",bytes);
+    snprintf(high,sizeof high,"%lld",bytes*9/10);
     snprintf(max,sizeof max,"%.0f",number(t->spec,"pids_max",64));
     snprintf(pid,sizeof pid,"%d",t->pid);
     if (!set_rule(path,"cpu.max",cpu) || !set_rule(path,"memory.max",mem) ||
-        !set_rule(path,"pids.max",max) || (get(t->spec,"io_max") && !set_rule(path,"io.max",str(t->spec,"io_max"))) ||
+        !set_rule(path,"memory.high",high) || !set_rule(path,"pids.max",max) ||
+        (get(t->spec,"io_max") && !set_rule(path,"io.max",str(t->spec,"io_max"))) ||
         !set_rule(path,"cgroup.procs",pid)) return reject(e,"cannot enforce delegated limits");
     return true;
 #else
-    (void)t; (void)root; return reject(e,"requires Linux");
+    (void)t; (void)r; return reject(e,"requires Linux");
 #endif
 }
+#ifndef _WIN32
+bool group_freeze(Task *t,bool freeze) {
+    return t->group && set_rule(t->group,"cgroup.freeze",freeze?"1":"0");
+}
+#endif
 J *group_info(Task *t) {
     if (!t->group) return NIL();
     J *d=OBJ();
-    const char *keys[]={"cpu.max","cpu.stat","memory.max","memory.peak","memory.events","pids.max","cgroup.procs",NULL};
+    const char *keys[]={"cpu.max","cpu.stat","memory.max","memory.high","memory.peak","memory.events","cgroup.freeze","cgroup.events","pids.max","cgroup.procs",NULL};
     for (int k=0;keys[k];k++) {
         char *path=format("%s/%s",t->group,keys[k]), *s=read_path(path,8192);
         free(path);
@@ -207,16 +275,42 @@ void group_remove(Run *r,Task *t) {
     int type=one_of(t->op,"sandbox tool repository_verify peer_exchange");
     double peak=measure(t->group,"memory.peak");
     if (peak>0) r->pool->peak[type][r->pool->samples[type]++%16]=peak/MIB;
-    set_rule(t->group,"cgroup.kill","1");
-    for (int i=0;i<30 && rmdir(t->group) && errno==EBUSY;i++) delay_ms(2);
-    free(t->group); t->group=NULL;
+    const char *name=strrchr(t->group,'/')+1;
+    if (!drain_group(r->root,r->workflow_id,name,t->group_inode) ||
+        !record_group(r,name,0,GROUP_FORGET))
+        event(r,t,"group_cleanup_failed",D("cgroup_path",S(t->group)));
+    free(t->group); t->group=NULL; t->group_inode=0; t->frozen=false;
 #else
     (void)r; (void)t;
 #endif
 }
+/* Resolve once per call from the host PATH. Ignore implicit current-directory
+ * entries. Workflows cannot supply the host launcher's path. */
+bool find_bwrap(char *out,size_t size) {
+#ifndef _WIN32
+    const char *env=getenv("PATH");
+    char *paths=format("%s",env?env:"/usr/bin:/bin"), *save=NULL;
+    if (!paths) return false;
+    bool found=false;
+    for (char *dir=strtok_r(paths,":",&save);dir;dir=strtok_r(NULL,":",&save)) {
+        if (*dir!='/') continue;
+        int n=snprintf(out,size,"%s/bwrap",dir);
+        struct stat st;
+        if (n>0 && (size_t)n<size && !stat(out,&st) && S_ISREG(st.st_mode) && !access(out,X_OK)) {
+            found=true;
+            break;
+        }
+    }
+    free(paths);
+    return found;
+#else
+    (void)out; (void)size; return false;
+#endif
+}
 J *doctor(const char *root) {
 #ifndef _WIN32
-    bool bubble=access("/usr/bin/bwrap",X_OK)==0;
+    char launcher[PATH_MAX];
+    bool bubble=find_bwrap(launcher,sizeof launcher);
     return D("platform",S("Linux"),"cgroup_v2",B(!access("/sys/fs/cgroup/cgroup.controllers",R_OK)),
         "psi",B(!access("/proc/pressure/memory",R_OK)),"bwrap",B(bubble),"model",B(configured()),
         "sandbox_configured",B(bubble && group_valid(root)),"cgroup_root",S(root));

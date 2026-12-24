@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <ftw.h>
 #include <signal.h>
+#include <poll.h>
 
 static int rm_one(const char *name,const struct stat *st,int type,struct FTW *info) {
     (void)st; (void)type; (void)info;
@@ -122,12 +123,34 @@ static char *replace_file(const char *path,J *a) {
     unlink(tmp);
     return patch;
 }
-static J *execute_box(const char *dir,J *a,J *ctx,J *deps,bool tool) {
+/* Drain both pipes concurrently, including data queued with POLLHUP. */
+static bool read_tool(int out,int err,ToolOutput *data) {
+    struct pollfd pipes[2]={{out,POLLIN,0},{err,POLLIN,0}};
+    int open_count=2;
+    while (open_count) {
+        int rc=poll(pipes,2,-1);
+        if (rc<0 && errno==EINTR) continue;
+        if (rc<=0) return false;
+        for (int i=0;i<2;i++) {
+            if (!pipes[i].revents) continue;
+            char block[4096];
+            ssize_t n=read(pipes[i].fd,block,sizeof block);
+            if (n<0 && errno==EINTR) continue;
+            if (n<0 || !tool_append(data,i,block,(size_t)n)) return false;
+            if (!n) { pipes[i].fd=-1; open_count--; }
+        }
+    }
+    return true;
+}
+static J *execute_box(const char *launcher,const char *dir,J *a,J *ctx,J *deps,bool tool) {
     J *argv=get(a,"argv");
     if (!strings(argv) || !len(argv) || len(argv)>128 || !*text(at(argv,0))) return failure("invalid sandbox argv");
-    int p[2];
+    int p[2],diagnostic[2]={-1,-1};
     FILE *input=tmpfile();
     if (!input || pipe2(p,O_CLOEXEC)) { if (input) fclose(input); return failure("cannot open sandbox streams"); }
+    if (tool && pipe2(diagnostic,O_CLOEXEC)) {
+        fclose(input); close(p[0]); close(p[1]); return failure("cannot open tool diagnostics");
+    }
     if (tool) {
         J *payload=D("context",copy(ctx),"dependencies",copy(deps),"input",copy(get(a,"input")));
         print_json(input,payload); drop(payload);
@@ -135,14 +158,9 @@ static J *execute_box(const char *dir,J *a,J *ctx,J *deps,bool tool) {
     rewind(input);
     pid_t child=fork();
     if (!child) {
-        dup2(fileno(input),0); dup2(p[1],1);
-        if (!tool) dup2(p[1],2);
-        else {
-            int devnull=open("/dev/null",O_WRONLY);
-            if (devnull<0 || dup2(devnull,2)<0) _exit(125);
-            close(devnull);
-        }
-        const char *v[208]={"/usr/bin/bwrap","--unshare-all","--die-with-parent","--new-session",
+        if (dup2(fileno(input),0)<0 || dup2(p[1],1)<0 ||
+            dup2(tool?diagnostic[1]:p[1],2)<0) _exit(125);
+        const char *v[208]={launcher,"--unshare-all","--unshare-user","--die-with-parent","--new-session",
             "--cap-drop","ALL","--clearenv","--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/tmp",
             "--ro-bind","/usr","/usr","--proc","/proc","--dev","/dev","--tmpfs","/tmp"};
         int n=0;
@@ -159,30 +177,44 @@ static J *execute_box(const char *dir,J *a,J *ctx,J *deps,bool tool) {
         _exit(125);
     }
     fclose(input); close(p[1]);
-    if (child<0) { close(p[0]); return failure("could not start sandbox"); }
-    FILE *reader=fdopen(p[0],"r");
-    char *buf=read_all(reader,MIB);
-    if (reader) fclose(reader); else close(p[0]);
-    if (!buf) kill(child,SIGKILL);
+    if (tool) close(diagnostic[1]);
+    if (child<0) {
+        close(p[0]); if (tool) close(diagnostic[0]);
+        return failure("could not start sandbox");
+    }
+    ToolOutput *data=NULL;
+    char *buf=NULL;
+    bool ok;
+    if (tool) {
+        data=calloc(1,sizeof *data);
+        ok=data && read_tool(p[0],diagnostic[0],data);
+        close(p[0]); close(diagnostic[0]);
+    } else {
+        FILE *reader=fdopen(p[0],"r");
+        buf=read_all(reader,MIB);
+        if (reader) fclose(reader); else close(p[0]);
+        ok=buf!=NULL;
+    }
+    if (!ok) kill(child,SIGKILL);
     int status=0;
-    while (waitpid(child,&status,0)<0 && errno==EINTR) {}
+    pid_t waited;
+    do { waited=waitpid(child,&status,0); } while (waited<0 && errno==EINTR);
     int code=WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status);
-    J *out=NULL;
-    if (!buf || !utf8(buf)) out=failure("invalid sandbox output or over 1 MiB");
-    else if (tool) {
-        J *obj=parse(buf);
-        if (code || !isobj(obj)) { drop(obj); out=failure("tool must exit successfully and print one JSON object"); }
-        else out=D("result",obj);
-    } else if ((code && flag(a,"check")) || !strncmp(buf,"bwrap:",6)) out=failure("command failed (%d): %.300s",code,buf);
+    J *out;
+    if (waited!=child) out=failure("sandbox child wait failed");
+    else if (tool) out=ok || (data && data->overflow)?tool_result(data,code):failure("tool pipe read failed");
+    else if (!buf || !utf8(buf)) out=failure("invalid sandbox output or over 1 MiB");
+    else if ((code && flag(a,"check")) || !strncmp(buf,"bwrap:",6)) out=failure("command failed (%d): %.300s",code,buf);
     else out=D("result",D("returncode",N(code),"output",S(buf)));
-    free(buf);
+    free(data); free(buf);
     return out;
 }
 #endif
 
 J *sandbox(J *a,J *ctx,J *deps,bool enabled,bool tool) {
 #ifndef _WIN32
-    if (!enabled || access("/usr/bin/bwrap",X_OK)) return failure("sandbox requires delegated cgroup v2 and bubblewrap");
+    char launcher[PATH_MAX];
+    if (!enabled || !find_bwrap(launcher,sizeof launcher)) return failure("sandbox requires delegated cgroup v2 and bubblewrap");
     double start=now();
     char source[PATH_MAX],home[PATH_MAX],temp[]="/tmp/agentos-work-XXXXXX";
     if (!realpath(str(a,"workspace"),source) || EQ(source,"/") || EQ(source,"/tmp") ||
@@ -204,11 +236,11 @@ J *sandbox(J *a,J *ctx,J *deps,bool enabled,bool tool) {
         char *patch=path?replace_file(path,a):NULL;
         if (!patch) out=failure("replacement must match a unique source fragment");
         else {
-            out=execute_box(temp,a,ctx,deps,false);
+            out=execute_box(launcher,temp,a,ctx,deps,false);
             if (get(out,"result")) put(get(out,"result"),"patch",S(patch));
             free(patch);
         }
-    } else if (tool || !*act || EQ(act,"exec")) out=execute_box(temp,a,ctx,deps,tool);
+    } else if (tool || !*act || EQ(act,"exec")) out=execute_box(launcher,temp,a,ctx,deps,tool);
     else out=failure("unknown sandbox action");
     free(path);
     nftw(temp,rm_one,16,FTW_DEPTH|FTW_PHYS);

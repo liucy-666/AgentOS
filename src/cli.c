@@ -177,7 +177,11 @@ int run_cli(int argc,char **argv) {
     }
     if (root && *root) {
         if (!group_valid(root)) { reject(e,"requires delegated cpu, memory and pids controllers"); goto bad; }
-        put(o,"cgroup_root",S(root));
+#ifndef _WIN32
+        char resolved[PATH_MAX];
+        if (!realpath(root,resolved)) { reject(e,"cannot resolve cgroup root"); goto bad; }
+        put(o,"cgroup_root",S(resolved));
+#endif
     }
     if (goal && !configured()) { reject(e,"configure AGENTOS_MODEL and AGENTOS_MODEL_BASE_URL"); goto bad; }
     wf=goal?make_goal(argv[2],files,manifest,(int)number(o,"timeout",90),e):load(argv[2]);

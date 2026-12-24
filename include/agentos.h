@@ -13,7 +13,8 @@
 #define MAX_BLOCKS 128
 #define MAX_PAYLOAD (16u * 1024 * 1024)
 #define MIB (1024u * 1024)
-#define ERRLEN 512
+#define ERRLEN 2112
+#define TOOL_LIMIT (48u*1024)
 #define EACH(x,j) for (J *x = (j) ? (j)->child : NULL; x; x=x->next)
 #define D(...) fields(__VA_ARGS__, (const char *)NULL)
 #define EQ(x,y) (strcmp((x),(y))==0)
@@ -81,6 +82,9 @@ typedef struct Task {
     bool held, model, peer, blocked, resumed;
     double ready, deadline, receive_until, paused;
     char *group;
+    uint64_t group_inode;
+    bool frozen;
+    double terminate_at;
     J *reply;
     int backend;
 } Task;
@@ -97,7 +101,10 @@ typedef struct {
     J *(*experiment)(Task *);
 } Pool;
 
+typedef enum { GROUP_RESERVE, GROUP_CONFIRM, GROUP_FORGET } GroupAction;
 typedef struct Run {
+    void *registry;
+    bool (*track_group)(void *,const char *,const char *,const char *,uint64_t,GroupAction);
     Pool *pool;
     J *opts, *channels, *mail, *peak, *pending;
     Task **tasks;
@@ -135,7 +142,8 @@ void fail_task(Run *, Task *, const char *);
 void dispatch(Run *, Task *);
 void work_poll(Run *, Task *);
 void stop_worker(Run *, Task *);
-void worker_signal(Task *, bool);
+bool worker_signal(Task *, bool);
+void request_termination(Run *,Task *);
 void peer_step(Run *, Task *);
 bool peer_ready(Run *, Task *);
 bool admits(Run *, Task *, Task *);
@@ -148,12 +156,22 @@ void pool_free(Pool *);
 void route(Run *, Task *, bool);
 J *doctor(const char *);
 bool group_valid(const char *);
-bool group_enter(Task *, const char *, char *);
+bool group_enter(Run *, Task *, char *);
+bool group_freeze(Task *, bool);
+bool drain_group(const char *,const char *,const char *,uint64_t);
 J *group_info(Task *);
 void group_remove(Run *, Task *);
 J *operate(Task *, J *, J *, const char *, bool);
 J *model_job(Task *, J *, J *, const char *, bool);
 bool configured(void);
+typedef struct {
+    char bytes[2][TOOL_LIMIT+1];
+    size_t size[2];
+    bool overflow;
+} ToolOutput;
+bool tool_append(ToolOutput *,int,const char *,size_t);
+J *tool_result(ToolOutput *,int);
+bool find_bwrap(char *,size_t);
 J *sandbox(J *, J *, J *, bool, bool);
 J *repository(Task *, J *, const char *, bool);
 bool valid_tool(J *);

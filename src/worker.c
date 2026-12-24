@@ -85,18 +85,40 @@ static J *execute(Run *r,Task *t) {
     drop(deps); drop(ctx);
     return reply;
 }
-void worker_signal(Task *t,bool pause) {
+bool worker_signal(Task *t,bool pause) {
 #ifndef _WIN32
-    if (t->pid>0) kill(-t->pid,pause?SIGSTOP:SIGCONT);
+    if (t->pid<=0) return true;
+    if (pause && group_freeze(t,true)) { t->frozen=true; return true; }
+    if (!pause && t->frozen) {
+        if (!group_freeze(t,false)) return false;
+        t->frozen=false;
+        return true;
+    }
+    /* If pause used SIGSTOP, resume must send SIGCONT even if a freezer
+     * subsequently becomes available. */
+    return !kill(-t->pid,pause?SIGSTOP:SIGCONT) || errno==ESRCH;
 #else
     (void)t; (void)pause;
+    return true;
+#endif
+}
+void request_termination(Run *r,Task *t) {
+#ifndef _WIN32
+    if (t->pid>0) {
+        if (t->state==SUSPENDED) worker_signal(t,false);
+        if (kill(-t->pid,SIGTERM)) kill(t->pid,SIGTERM);
+        t->terminate_at=now()+.3;
+        event(r,t,"cancel_requested",D("pid",N(t->pid),"grace_ms",N(300)));
+    }
+#else
+    (void)r; (void)t;
 #endif
 }
 #ifndef _WIN32
 static void finish_worker(Run *r,Task *t,int rc) {
     if (t->fd>=0) close(t->fd);
     event(r,t,"worker_exit",D("returncode",N(rc),"pid",N(t->pid),"cgroup",group_info(t)));
-    t->pid=0; t->fd=-1;
+    t->pid=0; t->fd=-1; t->terminate_at=0;
     group_remove(r,t);
 }
 #endif
@@ -105,8 +127,11 @@ void stop_worker(Run *r,Task *t) {
     if (t->pid>0) {
         kill(-t->pid,SIGKILL);
         kill(t->pid,SIGKILL);
-        while (waitpid(t->pid,NULL,0)<0 && errno==EINTR) {}
-        finish_worker(r,t,-9);
+        int status=0;
+        pid_t pid;
+        do { pid=waitpid(t->pid,&status,0); } while (pid<0 && errno==EINTR);
+        int rc=pid<0?-SIGKILL:WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status);
+        finish_worker(r,t,rc);
     }
 #else
     (void)r; (void)t;
@@ -142,7 +167,16 @@ void work_poll(Run *r,Task *t) {
 #ifndef _WIN32
     int status=0;
     pid_t p=waitpid(t->pid,&status,WNOHANG);
-    if (!p || (p<0 && errno==EINTR)) return;
+    if (p<0 && errno==EINTR) return;
+    if (t->terminate_at) {
+        if (!p && now()<t->terminate_at) return;
+        if (!p) stop_worker(r,t);
+        else finish_worker(r,t,p<0?125:WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status));
+        release(r,t);
+        change(r,t,CANCELLED,"killed by client");
+        return;
+    }
+    if (!p) return;
     int rc=p<0?125:WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status);
     J *reply=rc?NULL:receive_reply(t->fd);
     finish_worker(r,t,rc);
@@ -176,9 +210,10 @@ void launch_worker(Run *r,Task *t) {
     close(sock[1]);
     setpgid(pid,pid);
     t->pid=pid; t->fd=sock[0];
-    event(r,t,"worker_start",D("pid",N(pid)));
     Error e={0};
-    if (!group_enter(t,r->root,e) || send(t->fd,"1",1,MSG_NOSIGNAL)!=1) {
+    bool attached=group_enter(r,t,e);
+    event(r,t,"worker_start",D("pid",N(pid),"cgroup_path",S(t->group)));
+    if (!attached || send(t->fd,"1",1,MSG_NOSIGNAL)!=1) {
         fail_task(r,t,*e?e:"worker startup failed"); return;
     }
     event(r,t,"worker_limits",D("pid",N(pid),"cgroup",group_info(t),

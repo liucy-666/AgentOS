@@ -6,7 +6,7 @@ CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wformat=2
 LDLIBS += -lcurl -lsqlite3 -lcrypto -lutf8proc -lz -lm
 COMMON = build/json.o build/cJSON.o
 TRACES = benchmarks/trace.c benchmarks/telecom.c benchmarks/retail.c benchmarks/trace.h
-RUNTIME = $(COMMON) $(addprefix build/,context.o validate.o runtime.o resources.o peer.o worker.o operations.o model.o sandbox.o repository.o cli.o)
+RUNTIME = $(COMMON) $(addprefix build/,context.o validate.o runtime.o resources.o peer.o worker.o operations.o model.o sandbox.o tool_output.o repository.o cli.o)
 PROGRAMS = build/agentos build/agentosd build/agentctl build/text-review build/agentbench build/agentreport
 all: $(PROGRAMS)
 
@@ -24,6 +24,8 @@ build/text-review: examples/text_review.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
 build/test-runtime: tests/runtime.c $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+build/test-tools: tests/tools.c $(RUNTIME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-integration: tests/integration.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-traces: tests/traces.c $(TRACES) $(RUNTIME)
@@ -33,8 +35,9 @@ console:
 test-console:
 	node --check console/app.js
 	node tests/console.cjs
-test: all build/test-runtime build/test-traces build/test-integration
+test: all build/test-runtime build/test-traces build/test-integration build/test-tools
 	build/test-runtime
+	build/test-tools
 	build/test-traces
 	build/test-integration
 	@if command -v node >/dev/null && node -e 'process.exit(parseInt(process.versions.node) < 18 ? 1 : 0)'; then $(MAKE) test-console; fi

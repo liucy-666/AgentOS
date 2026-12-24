@@ -81,6 +81,9 @@ static void test_service(void) {
     out=CTL(0,"watch",s,"--after","1"); assert(strstr(out,"peer_send") && strstr(out,"complete")); free(out);
     out=CTL(0,"inspect",s,"lead"); assert(strstr(out,"received")); free(out);
     out=CTL(0,"pstree",s); assert(strstr(out,"lead [SUCCEEDED]")); free(out);
+    out=CTL(0,"submit","examples/team_review.json","--request-id","hello","--workers","1","--policy","adaptive");
+    J *reused=parse(out); assert(flag(reused,"reused") && EQ(str(reused,"id"),s));
+    drop(reused); free(out);
     free(CTL(2,"submit","examples/peer_review.json","--request-id","hello"));
     char *chain=CTL(0,"submit","examples/dependency_review.json","--workers","1","--policy","adaptive","--id-only");
     chain[strcspn(chain,"\r\n")]=0;
