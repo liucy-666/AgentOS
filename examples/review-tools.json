@@ -1,8 +1,8 @@
 {
   "duplicates": {
-    "description": "Find duplicate nonempty lines in the first attached file, ignoring case and surrounding whitespace. Returns 1-based line pairs. Use empty input.",
-    "workspace": ".",
-    "argv": ["python3", "text_review.py", "--worker", "duplicates"],
+    "description": "Find duplicate nonempty lines in the first attached document using Unicode case folding. Return 1-based pairs of line numbers.",
+    "workspace": "../build",
+    "argv": ["./text-review", "--worker", "duplicates"],
     "context_indices": [0]
   }
 }

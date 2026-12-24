@@ -1,0 +1,156 @@
+#ifndef AGENTOS_H
+#define AGENTOS_H
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <time.h>
+#include "cJSON.h"
+
+#define MAX_TASKS 1024
+#define MAX_BLOCKS 128
+#define MAX_PAYLOAD (16u * 1024 * 1024)
+#define MIB (1024u * 1024)
+#define ERRLEN 512
+#define EACH(x,j) for (J *x = (j) ? (j)->child : NULL; x; x=x->next)
+#define D(...) fields(__VA_ARGS__, (const char *)NULL)
+#define EQ(x,y) (strcmp((x),(y))==0)
+#define OBJ cJSON_CreateObject
+#define ARR cJSON_CreateArray
+#define N cJSON_CreateNumber
+#define B cJSON_CreateBool
+#define NIL cJSON_CreateNull
+#define drop cJSON_Delete
+#define get cJSON_GetObjectItemCaseSensitive
+#define at cJSON_GetArrayItem
+#define len cJSON_GetArraySize
+#define add cJSON_AddItemToArray
+#define isarr cJSON_IsArray
+#define isobj cJSON_IsObject
+#define isstr cJSON_IsString
+#define isnum cJSON_IsNumber
+
+typedef cJSON J;
+typedef char Error[ERRLEN];
+J *S(const char *s);
+J *copy(const J *v);
+J *fields(const char *key, ...);
+void put(J *d, const char *key, J *owned);
+const char *text(const J *s);
+const char *str(const J *d, const char *key);
+double number(const J *d, const char *key, double fallback);
+bool integer(const J *v, double lo, double hi);
+bool flag(const J *d, const char *key);
+bool one_of(const char *word, const char *words);
+bool strings(J *arr);
+int index_of(J *arr, const char *name);
+char *format(const char *fmt, ...);
+char *encode(J *v);
+J *parse(const char *s);
+char *read_all(FILE *f, size_t limit);
+char *read_path(const char *name, size_t limit);
+J *load(const char *file);
+void print_json(FILE *f, J *value);
+J *failure(const char *fmt, ...);
+double now(void);
+void delay_ms(unsigned ms);
+bool digest(const void *data, size_t n, char out[65]);
+char *fold(const char *s, bool full);
+bool utf8(const char *s);
+int reject(char *err, const char *fmt, ...);
+
+typedef struct Block Block;
+typedef struct { Block *block; size_t off, size; } Slice;
+typedef struct { Slice *item; int count; } Context;
+typedef enum { WAITING, READY, RUNNING, WAITING_MESSAGE, SUSPENDED,
+               SUCCEEDED, FAILED, SKIPPED, CANCELLED } State;
+typedef struct Task {
+    J *spec, *result, *received, *tool;
+    const char *id, *op;
+    struct Task *parent;
+    State state, previous;
+    Context ctx;
+    Error error;
+    int attempts, step, pid, fd, depth, recoveries;
+    bool held, model, peer, blocked, resumed;
+    double ready, deadline, receive_until, paused;
+    char *group;
+    J *reply;
+    int backend;
+} Task;
+
+typedef struct {
+    int workers, memory, slots, busy, reserved, models, limit;
+    double recovery, pressure, cpu, io, free_mib, ceiling, sample;
+    double peak[2][16];
+    unsigned samples[2];
+    long events;
+    const char *reason;
+    J *backends;
+} Pool;
+
+typedef struct Run {
+    Pool *pool;
+    J *opts, *channels, *mail, *peak, *pending;
+    Task **tasks;
+    int count, active, models, reserved, seq, finished;
+    int max_workers, max_models, memory;
+    long long tokens;
+    double started, last_grant, wall;
+    const char *policy, *wait, *root;
+    bool live, compress, cancelled, dirty;
+    FILE *log;
+    void *blocks;
+} Run;
+
+bool context_make(Run *, Context *, Context *, J *, char *);
+J *chunks(Context *);
+void context_free(Run *, Context *);
+J *context_stats(Run *);
+bool init_run(Run *, Pool *, J *, J *, FILE *, char *);
+bool register_tasks(Run *, Task *, J *, Context *, char *);
+void free_run(Run *);
+Task *lookup(Run *, const char *);
+void event(Run *, Task *, const char *, J *);
+void change(Run *, Task *, State, const char *);
+const char *state_name(State);
+bool tick(Run *);
+J *summary(Run *);
+J *snapshot(Run *);
+bool restore_run(Run *, J *, char *);
+bool control(Run *, Task *, const char *, int, char *);
+void cancel_run(Run *, const char *);
+void release(Run *, Task *);
+void fail_task(Run *, Task *, const char *);
+void dispatch(Run *, Task *);
+void work_poll(Run *, Task *);
+void stop_worker(Run *, Task *);
+void worker_signal(Task *, bool);
+void peer_step(Run *, Task *);
+bool peer_ready(Run *, Task *);
+bool admits(Run *, Task *, Task *);
+void sample_pool(Pool *, const char *);
+int allowance(Run *, Task *);
+void pool_init(Pool *, int, int, int);
+void pool_free(Pool *);
+void route(Run *, Task *, bool);
+J *doctor(const char *);
+bool group_valid(const char *);
+bool group_enter(Task *, const char *, char *);
+J *group_info(Task *);
+void group_remove(Run *, Task *);
+J *operate(Task *, J *, J *, const char *, bool);
+J *model_job(Task *, J *, J *, const char *, bool);
+bool configured(void);
+J *sandbox(J *, J *, J *, bool, bool);
+J *repository(Task *, J *, const char *, bool);
+bool valid_tool(J *);
+J *make_goal(const char *, J *, const char *, int, char *);
+int run_cli(int, char **);
+int daemon_cli(int, char **);
+int client_cli(int, char **);
+void tree(J *, const char *, int);
+int query_log(const char *, const char *, const char *);
+#endif

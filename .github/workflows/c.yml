@@ -1,0 +1,20 @@
+name: C runtime
+on:
+  push:
+    branches: [agentos-c]
+  pull_request:
+    branches: [agentos-c]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev libsqlite3-dev libutf8proc-dev zlib1g-dev bubblewrap
+      - run: make -j2
+      - run: make test
+      - run: make bench

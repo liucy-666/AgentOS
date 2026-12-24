@@ -1,7 +1,9 @@
-__pycache__/
-*.pyc
-ccfa-workfiles/
 /.references/
-*.egg-info/
+/ccfa-workfiles/
 /build/
 /dist/
+*.o
+*.d
+*.exe
+*.jsonl
+*.sqlite3*
