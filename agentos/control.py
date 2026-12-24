@@ -85,6 +85,7 @@ def main():
     goal = sub.add_parser("goal", help="submit a goal to the daemon's configured model and wait")
     goal.add_argument("goal")
     goal.add_argument("--context-file", type=Path, action="append", default=[])
+    goal.add_argument("--tools", type=Path, help="JSON file listing tools the planner may invoke")
     goal.add_argument("--timeout", type=int, default=90)
     launch_options(goal)
     check = sub.add_parser("check", help="run syntax and unittest checks in isolated copies of a Python project")
@@ -127,7 +128,7 @@ def main():
             if not client.status()["model"]:
                 raise ValueError("configure the daemon model before submitting a goal")
             tasks, context = goal_workflow(args, check_model=False)
-            for field in ("goal", "context_file", "timeout"):
+            for field in ("goal", "context_file", "tools", "timeout"):
                 request.pop(field)
             request["workflow"] = {"tasks": tasks, "context": context}
         if op == "watch":

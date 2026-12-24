@@ -41,6 +41,7 @@ def options():
     goal = sub.add_parser("goal", help="plan and execute a natural-language goal with a model")
     goal.add_argument("goal")
     goal.add_argument("--context-file", type=Path, action="append", default=[], help="attach a UTF-8 text file")
+    goal.add_argument("--tools", type=Path, help="JSON file listing tools the planner may invoke")
     goal.add_argument("--timeout", type=positive, default=90, help="wall-clock seconds per Agent (default: 90)")
     for launch in (run, goal):
         launch.add_argument("--policy", choices=POLICIES, default="fifo")
@@ -80,7 +81,18 @@ def goal_workflow(args, *, check_model=True):
             raise ValueError("goal context exceeds 64 KiB")
         remaining -= len(data)
         context.append((label + data).decode("utf-8"))
-    return [{"id": "planner", "op": "delegate", "args": {"goal": goal}, "timeout": args.timeout}], context
+    planner = {"goal": goal}
+    if args.tools is not None:
+        tools = json.loads(args.tools.read_text(encoding="utf-8"))
+        if not isinstance(tools, dict) or not tools:
+            raise ValueError("--tools requires a nonempty JSON object")
+        for name, definition in tools.items():
+            workspace = definition.get("workspace") if isinstance(definition, dict) else None
+            if not isinstance(workspace, str) or not workspace.strip():
+                raise ValueError(f"{name}: missing tool workspace")
+            definition["workspace"] = str((args.tools.parent / workspace).resolve(strict=True))
+        planner["tools"] = tools
+    return [{"id": "planner", "op": "delegate", "args": planner, "timeout": args.timeout}], context
 
 
 def replay(path):

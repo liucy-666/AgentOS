@@ -6,10 +6,16 @@ import sys
 
 def worker(role):
     data = json.load(sys.stdin)
-    if role == "normalize":
-        lines = data["context"][0].splitlines()
-        return {"lines": [line.strip().casefold() for line in lines]}
-    lines = data["dependencies"]["normalize"]["lines"]
+    if role in ("normalize", "duplicates"):
+        text = data["context"][0]
+        if role == "duplicates":
+            # goal --context-file adds a filename header before the document.
+            text = text.partition("\n")[2]
+        lines = [line.strip().casefold() for line in text.splitlines()]
+        if role == "normalize":
+            return {"lines": lines}
+    else:
+        lines = data["dependencies"]["normalize"]["lines"]
     first, duplicates = {}, []
     for number, text in enumerate(lines, 1):
         if text and text in first:

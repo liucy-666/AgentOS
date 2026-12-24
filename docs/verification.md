@@ -1,8 +1,32 @@
 # AgentOS 验证报告
 
-当前测试集共 53 项，包含 0.4.0 原始验收后新增的 8 项回归测试。下文保留各版本当时的实测结果。标为本地离线归档的路径相对于仓库根目录，Git 检出不包含这些文件。
+当前测试集共 56 项，其中 3 项覆盖原始目标传递、工具授权边界和两个命令入口的混合分支执行。下文保留各版本当时的实测结果。标为本地离线归档的路径相对于仓库根目录，Git 检出不包含这些文件。
 
-## 0.4.0 自适应调度
+## 提交 `75ce92a` 的用户验收
+
+Ubuntu 24.04 WSL2、Python 3.12.3、用户级 systemd 委派及 bubblewrap 环境下，**53 项测试全部通过，零跳过，耗时 28.589 秒**。本次未重跑原生 openEuler 及完整的跨框架性能矩阵。以下命令适用于用户管理器已获得 `cpu memory pids` 委派的环境。
+
+```bash
+systemd-run --user --scope -p Delegate=yes bash scripts/with-cgroup.sh --inside python -B -m unittest discover -s tests -v
+```
+
+- 单 Worker 三人协作在 `fifo`、`aware` 和 `adaptive` 配合 `on-demand` 时均完成 3/3。Unicode 修复完成 9/9，`audit` 第二次成功。故障隔离示例中 4 项成功、3 项预设失败、1 项跳过。
+- 在线控制覆盖暂停、恢复、调整优先级、终止、取消及幂等重试。四个并发自适应工作流全部完成。`memory.high` 依次为 512、72、512 MiB 时，峰值并发为 2、1、2，18 项均成功，零 OOM。
+- 本地固定响应端点提供预设补丁，修复流程完成 7 个节点。这次只验证协议和工具执行。下表选取真实模型验收中的三个场景。
+
+### DeepSeek 真实模型验收
+
+使用 `deepseek-flash`，按 `model_usage` 事件统计，表中三个场景合计 10 次生成、13,149 Tokens。每个场景运行一次，耗时取末条工作流事件，提示词和任务结构有差异。
+
+| 任务 | 请求 | Tokens | 秒 | 复核结果 |
+|---|---:|---:|---:|---|
+| 单机 Unicode 分析 | 4 | 3,761 | 6.26 | 两个分析分支完成，核对了主要示例 |
+| 以附件提供八行文本并要求逐行复核去重结果 | 5 | 8,533 | 7.31 | 行号与脚本输出一致 |
+| 工具计算后由模型解释 | 1 | 855 | 1.03 | 与脚本实际输出一致 |
+
+本轮离线记录为 `AgentOS-75ce92a-验收记录.zip` 和 `AgentOS-DeepSeek-75ce92a.zip`，存放在本机仓库的上一级目录，未随 Git 分发。分别解压后可用 `sha256sum -c SHA256SUMS` 检查。
+
+## 0.4.0 自适应调度（原始验收）
 
 Ubuntu 22.04 WSL2 委派 cgroup 下，Python 3.11.17 的 45 项测试全部通过，无跳过。新增验证包含等待者取消、发送者依赖、多方通信、收信预期不符、服务崩溃后的恢复、内存反馈和对照数据校验。在临时目录离线安装 0.4.0 wheel 后，使用 Python 3.10.12 从源码目录外运行 `team_review.json`，1 个 Worker 完成 3 个 Agent。此轮未重新验证原生 openEuler。
 
@@ -28,7 +52,7 @@ Ubuntu 22.04 WSL2 与 openEuler 24.03 LTS SP3 的原生发行版内核各通过 
 
 openEuler 24.03 LTS SP3 在 QEMU/KVM 中启动发行版内核 `6.6.0-132.0.0.111.oe2403sp3.x86_64`，启用 cgroup v2 与 `psi=1`，使用 Python 3.11.6 和 bubblewrap 0.8.0。Ubuntu 22.04 WSL2 使用内核 `6.6.87.2-microsoft-standard-WSL2`、Python 3.10.12 和 bubblewrap 0.6.1。两边均通过 systemd 委派执行 20 项测试，全部通过、无跳过。 openEuler 日志（本地离线归档 `ccfa-workfiles/checks/openeuler-native/native-tests-final.log`） · WSL2 日志（本地离线归档 `ccfa-workfiles/checks/wsl-final-tests.log`） · wheel 安装验收（本地离线归档 `ccfa-workfiles/checks/wheel-verification.log`）
 
-## 真实仓库修复
+## 真实仓库修复（历史演示）
 
 工作流固定到 `more-itertools v10.5.0`，在独立副本中注入 `take()` 多取一项的回归。守护进程并行定位源码、搜索相关声明和执行首次测试。首次测试报告 37 个失败、3 个错误和 1 个跳过。DeepSeek 根据输出提出补丁，沙箱在新的工作副本中应用补丁并复跑同一套 817 项测试，结果为 816 项通过、1 项跳过。在线流程共完成 7 个 Agent 节点，耗时 11.12 秒。 [上游版本](https://github.com/more-itertools/more-itertools/tree/v10.5.0) · 任务树（本地离线归档 `ccfa-workfiles/checks/repair-online.klh689/tree.txt`） · 补丁（本地离线归档 `ccfa-workfiles/checks/repair-online.klh689/repair.patch`） · 事件记录（本地离线归档 `ccfa-workfiles/checks/repair-online.klh689/events.jsonl`）
 

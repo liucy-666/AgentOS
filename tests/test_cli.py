@@ -2,10 +2,12 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 
@@ -102,6 +104,91 @@ class CliAcceptance(unittest.TestCase):
         spawned = [row for row in rows if row["event"] == "spawn" and row["parent"] == "planner"]
         self.assertEqual(len(spawned), 3)
         self.assertTrue(all(row["budget"] == budget for row in spawned))
+
+    def test_goal_preserves_inline_data_after_replanning(self):
+        original = "逐行处理，保留空行\nA\n b\n\nD\na\n6\n7\n8  \n"
+
+        def reply(body, payload):
+            if "branches" in body["messages"][0]["content"]:
+                return 200, json.dumps({"branches": [{"goal": "normalize", "deps": [], "context": []}]})
+            if payload["goal"] == "normalize":
+                return 200, json.dumps({"text": "processed", "evidence": [], "uncertainties": []})
+            return 200, "done"
+
+        requests = self.serve(reply)
+        self.cli("goal", original)
+        self.assertEqual(len(requests), 3)
+        self.assertNotIn("tools", requests[0][1])
+        self.assertEqual(requests[1][1]["original_goal"], original)
+        self.assertEqual(requests[1][1]["context"], [])
+
+    def test_tool_plan_rejects_unknown_names_and_overrides(self):
+        from unittest.mock import patch
+        from agentos.model import delegate
+        from agentos.runtime import validate_workflow
+
+        definition = {"description": "review", "argv": ["review"], "workspace": "/work"}
+        args = {"goal": "inspect", "tools": {"review": definition}}
+        request = dict(args=args, id="p", sandbox_enabled=True, cpu_seconds=1, cpu_percent=50,
+                       memory_mib=96, timeout=10, retries=0, pids_max=10, io_max=None)
+        for item in ({"tool": "other"}, {"tool": "review", "argv": ["other"]},
+                     {"tool": "review", "context": [0]}, {"tool": "review", "workspace": "/"}):
+            plan = {"branches": [dict(item, deps=[])]}
+            with self.subTest(item=item), patch("agentos.model.complete", return_value=json.dumps(plan)):
+                with self.assertRaises(ValueError):
+                    delegate(request, [b"private"])
+        plan = {"branches": [{"tool": "review", "deps": [], "input": {"value": "example"}}]}
+        with patch("agentos.model.complete", return_value=json.dumps(plan)):
+            with self.assertRaisesRegex(ValueError, "unauthorized tool"):
+                delegate(dict(request, args={"goal": "inspect"}), [])
+            child = delegate(request, [b"private"])["spawn"][0]
+            self.assertEqual(child["context_indices"], [])
+            self.assertEqual(child["pids_max"], 10)
+            self.assertEqual(child["args"]["input"], {"value": "example"})
+        definition["context_indices"] = [1]
+        with self.assertRaisesRegex(ValueError, "tool context index"):
+            validate_workflow({"tasks": [{"id": "p", "op": "delegate", "args": args}]}, 256)
+
+    @unittest.skipUnless(os.environ.get("AGENTOS_TEST_CGROUP") and shutil.which("bwrap"), "requires sandbox")
+    def test_goal_mixed_plan_via_cli_and_service(self):
+        def reply(body, payload):
+            if "tools" in payload:
+                return 200, json.dumps({"branches": [
+                    {"tool": "duplicates", "deps": [], "input": {}},
+                    {"goal": "explain", "deps": [0], "context": []}]})
+            if payload["goal"] == "explain":
+                return 200, json.dumps({"text": "explained", "evidence": [], "uncertainties": []})
+            return 200, "done"
+
+        requests = self.serve(reply)
+        document = self.directory / "lines.txt"
+        document.write_text("One\nTwo\n one\n", encoding="utf-8")
+        args = ["goal", "review", "--tools", PROJECT / "examples/review-tools.json", "--context-file", document]
+        self.assertEqual(self.cli(*args).strip(), "done")
+        sock = self.directory / "control.sock"
+        server = subprocess.Popen([sys.executable, "-B", "-m", "agentos.daemon", "--socket", sock,
+                                   "--database", self.directory / "state.sqlite3", "--cgroup-root",
+                                   os.environ["AGENTOS_TEST_CGROUP"]], cwd=PROJECT, env=self.env)
+        try:
+            deadline = time.monotonic() + 5
+            while not sock.exists() and server.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            result = subprocess.run([sys.executable, "-B", "-m", "agentos.control", "--socket", sock, *args],
+                                    cwd=PROJECT, env=self.env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip(), "done")
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+        self.assertEqual(len(requests), 6)
+        for offset in (0, 3):
+            tool = requests[offset][1]["tools"]["duplicates"]
+            self.assertEqual(set(tool), {"description", "context"})
+            branch = requests[offset + 1][1]
+            self.assertEqual(branch["context"], [])
+            self.assertEqual(branch["original_goal"], "review")
+            self.assertEqual(branch["dependencies"]["planner.1"], {"line_count": 3, "duplicates": [[1, 3]]})
+            self.assertEqual(requests[offset + 2][1]["dependencies"]["planner.2"]["text"], "explained")
 
     def test_large_dependency_fan_in_through_worker_and_model_endpoint(self):
         large_reply = "fixture " * 990

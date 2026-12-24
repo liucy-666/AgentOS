@@ -134,6 +134,18 @@ def task(raw):
         task_goal(spec.args)
         if spec.op == "delegate" and len(spec.id) > 100 - len(".summary"):
             raise ValueError(f"{spec.id}: delegate id is too long for child task names")
+        if spec.op == "delegate" and "tools" in spec.args:
+            tools = spec.args["tools"]
+            if not isinstance(tools, dict) or not tools:
+                raise ValueError("delegate tools must be a nonempty object")
+            for name, definition in tools.items():
+                if (not isinstance(name, str) or not name.strip() or not isinstance(definition, dict)
+                        or definition.keys() - {"description", "workspace", "argv", "context_indices"}
+                        or not isinstance(definition.get("description"), str) or not definition["description"].strip()
+                        or not isinstance(definition.get("context_indices", []), list)):
+                    raise ValueError(f"invalid tool definition for {name!r}")
+                task({"id": spec.id, "op": "tool", "args": definition,
+                      "context_indices": definition.get("context_indices", [])})
         spec = replace(spec, resource="model")
     elif spec.op == "repository_propose":
         spec = replace(spec, resource="model")
@@ -188,6 +200,10 @@ def context_layout(spec, inherited_lengths):
     for index, length in replacements.items():
         lengths[index] = length
     lengths.extend(len(value.encode("utf-8")) for value in spec.append)
+    if spec.op == "delegate":
+        for name, definition in spec.args.get("tools", {}).items():
+            if any(index >= len(lengths) for index in definition.get("context_indices", [])):
+                raise ValueError(f"{name}: tool context index out of range")
     windows = {int(index): bounds for index, bounds in spec.context_windows.items()}
     if len(windows) != len(spec.context_windows) or any(index >= len(lengths) for index in windows):
         raise ValueError(f"{spec.id}: invalid context window index")
@@ -923,6 +939,12 @@ class Runtime:
                 "args": spec.args,
                 "dependencies": {dep: self.agents[dep].result for dep in spec.deps},
             }
+            if spec.op == "model" and agent.parent and spec.args.get("branch_report"):
+                parent = self.agents[agent.parent].task
+                if parent.op == "delegate":
+                    payload["original_goal"] = parent.args["goal"]
+            if spec.op == "delegate" and spec.args.get("tools"):
+                payload.update(pids_max=spec.pids_max, io_max=spec.io_max)
             if cursor := agent.peer_progress or agent.peer_cursor:
                 payload["peer_progress"] = {key: cursor[key] for key in ("step", "received", "tool_result")}
             receive.settimeout(0.5)

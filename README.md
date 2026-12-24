@@ -66,7 +66,9 @@ python3 -m agentos pstree goal.jsonl
 
 使用 DeepSeek 官方服务时，API 前缀为 `https://api.deepseek.com`，模型名可填 `deepseek-flash`。
 
-规划 Agent 生成一到四个分支及其依赖。运行时为每个分支启动独立 Worker，只向该 Worker 传递它引用的上下文块。分支分别回传结论、原文证据和待确认事项，Worker 会核对每条引文是否出现在对应的上下文块里。最后一个 Agent 汇总分支结果，输出到终端。执行限额沿用运行时的资源管理机制。`--context-file` 可重复指定（最多 128 个文件），合计不超过 64 KiB UTF-8 文本（含每个文件自动附加的 `File: <文件名>\n` 头部）。目标和所选上下文会发送到配置的模型服务。
+规划 Agent 生成一到四个分支及其依赖。运行时为每个分支启动独立 Worker，只向该 Worker 传递它引用的上下文块。模型分支同时收到原始目标和子任务，分别回传结论、原文证据和待确认事项，Worker 会核对每条引文是否出现在对应的上下文块里。最后一个 Agent 汇总分支结果，输出到终端。执行限额沿用运行时的资源管理机制。`--context-file` 可重复指定（最多 128 个文件），合计不超过 64 KiB UTF-8 文本（含每个文件自动附加的 `File: <文件名>\n` 头部）。目标和所选上下文会发送到配置的模型服务。
+
+两种 `goal` 命令都可通过 `--tools examples/review-tools.json` 授权规划器按需调用沙箱工具，见[使用示例](docs/user-guide.md#允许规划器调用工具)。
 
 自定义 JSON 工作流也可以使用 `model` 和 `delegate` 操作，通过 `args.goal` 指定目标。这两种操作都计入 `--model-slots`。`model` 读取分配的文本块和依赖结果，返回文本。`delegate` 进一步生成依赖图。任务可用 `context_indices` 选择继承的块，索引从 0 开始，空列表表示不接收继承块。
 

@@ -17,6 +17,8 @@
 agentos run examples/team_review.json --live --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
 ```
 
+演示前用 `agentctl status` 确认 `sandbox_configured`，并用 `python3 -B scripts/prepare-repair-demo.py` 准备原版和回归副本。模型修复会向配置的服务发送公开源码片段和测试诊断。演示时展示最终补丁和复验摘要。
+
 如果评委问是否超过了已有框架，先说明各层的职责。两批双并发零售重放中，AgentOS 的吞吐高于接入的 AIOS 单工具队列，低于直接执行、LangGraph、AutoGen Core 和 CrewAI Flow。直接执行与这些框架也都能完成两阶段任务。上面的 0/115 来自 AgentOS 自身阻塞模式的双向回执实验。
 
 ## 性能结论
