@@ -105,7 +105,11 @@ static bool recover(Service *s) {
         cJSON_DeleteItemFromObjectCaseSensitive(opts,"cgroup_root");
         if (get(s->defaults,"cgroup_root")) put(opts,"cgroup_root",copy(get(s->defaults,"cgroup_root")));
         Error e={0};
-        bool ok=init_run(&job->run,&s->pool,wf,opts,NULL,e) && restore_run(&job->run,snap,e);
+        bool ok=init_run(&job->run,&s->pool,wf,opts,NULL,e);
+        if (ok) {
+            snprintf(job->run.workflow_id,sizeof job->run.workflow_id,"%s",job->id);
+            ok=restore_run(&job->run,snap,e);
+        }
         drop(wf); drop(opts); drop(snap);
         if (!ok) {
             fprintf(stderr,"recovery: %s\n",e);
@@ -162,6 +166,9 @@ static J *submit(Service *s,J *q,bool validate) {
     }
     unsigned char rnd[8]; sqlite3_randomness(sizeof rnd,rnd);
     for (int k=0;k<8;k++) sprintf(job->id+2*k,"%02x",rnd[k]);
+    /* The daemon assigns the public id only after validation and deduplication. */
+    snprintf(job->run.workflow_id,sizeof job->run.workflow_id,"%s",job->id);
+    EACH(ev,job->run.pending) put(ev,"workflow_id",S(job->id));
     bool ok=sql(s,"BEGIN IMMEDIATE");
     if (ok) {
         sqlite3_stmt *st=prepare(s,"INSERT INTO jobs(id,request_id,wf,opts,status,created) VALUES(?1,?2,?3,?4,'RUNNING',?5)",job->id);

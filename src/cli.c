@@ -78,12 +78,22 @@ int query_log(const char *cmd,const char *file,const char *id) {
         if (EQ(k,"spawn")) {
             J *new_task=copy(ev);
             put(new_task,"worker_exits",ARR());
+            put(new_task,"dispatches",ARR());
+            put(new_task,"decisions",ARR());
             put(tasks,key,new_task);
         } else if (EQ(k,"context")) { drop(ctx); ctx=copy(ev); }
         else if (t && EQ(k,"state")) {
             put(t,"state",copy(get(ev,"state"))); put(t,"attempt",copy(get(ev,"attempt")));
             put(t,"error",copy(get(ev,"error")));
             if (get(ev,"result")) put(t,"result",copy(get(ev,"result")));
+        } else if (t && EQ(k,"dispatch")) {
+            put(t,"dispatch_seq",copy(get(ev,"seq"))); add(get(t,"dispatches"),copy(ev));
+        } else if (t && one_of(k,"wait_begin wait_change wait_end peer_yield")) {
+            if (!EQ(k,"peer_yield")) {
+                put(t,"wait_reason",EQ(k,"wait_end")?NIL():copy(get(ev,"reason")));
+                put(t,"blocked_by",copy(get(ev,"blocked_by")));
+            }
+            add(get(t,"decisions"),copy(ev));
         } else if (t && EQ(k,"worker_start")) put(t,"pid",copy(get(ev,"pid")));
         else if (t && EQ(k,"worker_limits")) put(t,"limits",copy(get(ev,"limits")));
         else if (t && EQ(k,"worker_exit")) {

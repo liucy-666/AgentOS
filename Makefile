@@ -28,10 +28,16 @@ build/test-integration: tests/integration.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-traces: tests/traces.c $(TRACES) $(RUNTIME)
 	$(CC) $(CPPFLAGS) -Ibenchmarks $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
+console:
+	node scripts/pack-console.cjs
+test-console:
+	node --check console/app.js
+	node tests/console.cjs
 test: all build/test-runtime build/test-traces build/test-integration
 	build/test-runtime
 	build/test-traces
 	build/test-integration
+	@if command -v node >/dev/null && node -e 'process.exit(parseInt(process.versions.node) < 18 ? 1 : 0)'; then $(MAKE) test-console; fi
 	printf 'Straße\nTest\nSTRASSE\n' | build/text-review - | grep -F '[[1,3]]'
 build/agentreport: benchmarks/report.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
@@ -57,4 +63,4 @@ install: all
 	ln -sf agentos $(DESTDIR)$(PREFIX)/bin/agentctl
 clean:
 	rm -rf build
-.PHONY: all clean test bench traces install
+.PHONY: all clean test bench traces install console test-console

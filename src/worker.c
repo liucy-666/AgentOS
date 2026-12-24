@@ -193,6 +193,7 @@ void launch_worker(Run *r,Task *t) {
 }
 void dispatch(Run *r,Task *t) {
     int mem=(int)number(t->spec,"memory_mib",96);
+    wait_reason(r,t,"","");
     t->held=true;
     r->last_grant=now();
     if (!t->resumed) {
@@ -203,7 +204,9 @@ void dispatch(Run *r,Task *t) {
     p->reserved+=mem; r->reserved+=mem;
     if (t->model) { p->models++; r->models++; }
     route(r,t,true);
-    event(r,t,"dispatch",D("active",N(p->busy),"reserved_mib",N(p->reserved),
+    t->dispatch_seq=r->seq+1;
+    event(r,t,"dispatch",D("active",N(p->busy),"active_after",N(p->busy+1),
+        "local_active",N(r->active+1),"local_reserved_mib",N(r->reserved),"reserved_mib",N(p->reserved),
         "model_slots_used",N(p->models),"pressure_avg10",D("memory",N(p->pressure),"cpu",N(p->cpu),"io",N(p->io))));
     p->busy++; r->active++;
     change(r,t,RUNNING,NULL);

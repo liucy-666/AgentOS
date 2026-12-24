@@ -13,30 +13,55 @@ static int find_message(Run *r,Task *t,J *step) {
     return -1;
 }
 bool peer_ready(Run *r,Task *t) { return find_message(r,t,current(t))>=0; }
-static bool needs_slot(Run *r,Task *sender,Task *waiter) {
-    if (!sender || sender->state!=READY || !admits(r,sender,waiter)) return false;
-    if (!admits(r,sender,NULL)) return true;
-    /* Reuse the adaptive limit. Recomputing it here would also advance its
-     * recovery timer and log a dispatch that never happened. */
-    int limit=EQ(r->policy,"adaptive")?r->pool->limit:allowance(r,sender);
-    return r->pool->busy>=limit;
-}
-static bool should_yield(Run *r,Task *t,J *step) {
-    if (!EQ(r->wait,"on-demand")) return EQ(r->wait,"always");
-    J *members=get(r->channels,str(step,"channel"));
-    if (!get(step,"from") && len(members)!=2 && !EQ(r->policy,"adaptive")) return false;
+/* Breadth-first search across eligible senders. Keep one predecessor per
+ * node, even when many branches share it. Only traverse unfulfilled DAG
+ * edges, never speculate about a running peer's next message. */
+static J *yield_decision(Run *r,Task *waiter,J *step) {
+    const char *channel=str(step,"channel");
+    if (EQ(r->wait,"block")) return NULL;
+    if (EQ(r->wait,"always"))
+        return D("policy",S(r->wait),"channel",S(channel),"sender",copy(get(step,"from")),"reason",S("always"));
+    J *members=get(r->channels,channel);
+    if (!get(step,"from") && len(members)!=2 && !EQ(r->policy,"adaptive")) return NULL;
+    Task *queue[MAX_TASKS], *parent[MAX_TASKS]={0};
+    int tail=0;
     EACH(x,members) {
-        if (EQ(text(x),t->id) || (get(step,"from") && !EQ(text(x),str(step,"from")))) continue;
+        if (EQ(text(x),waiter->id) || (get(step,"from") && !EQ(text(x),str(step,"from")))) continue;
         Task *sender=lookup(r,text(x));
-        if (needs_slot(r,sender,t)) return true;
-        if (sender && sender->state==WAITING && EQ(r->policy,"adaptive")) {
-            EACH(d,get(sender->spec,"deps")) {
-                Task *dep=lookup(r,text(d));
-                if (needs_slot(r,dep,t)) return true;
+        if (!sender) continue;
+        queue[tail++]=sender;
+        parent[sender->index]=waiter;
+    }
+    for (int i=0;i<tail;i++) {
+        Task *candidate=queue[i];
+        if (candidate->state==WAITING) {
+            for (int k=0;k<candidate->ndeps;k++) {
+                Task *dep=candidate->deps[k];
+                if (dep==waiter || dep->state>=SUCCEEDED || parent[dep->index]) continue;
+                parent[dep->index]=candidate;
+                queue[tail++]=dep;
             }
         }
+        if (candidate->state!=READY) continue;
+        const char *reason=blocked_by(r,candidate,NULL);
+        if (!reason || blocked_by(r,candidate,waiter)) continue;
+        Task *root=candidate;
+        int n=0;
+        for (Task *node=candidate;node!=waiter;node=parent[node->index]) {
+            root=node;
+            queue[n++]=node;
+        }
+        J *path=ARR();
+        while (n) add(path,S(queue[--n]->id));
+        waiter->wake_target=candidate;
+        Pool *p=r->pool;
+        int mem=(int)number(waiter->spec,"memory_mib",96);
+        return D("policy",S(r->wait),"channel",S(channel),"sender",S(root->id),
+                 "target",S(candidate->id),"path",path,"reason",S(reason),
+                 "busy_before",N(p->busy),"busy_after",N(p->busy-1),
+                 "reserved_before_mib",N(p->reserved),"reserved_after_mib",N(p->reserved-mem));
     }
-    return false;
+    return NULL;
 }
 static J *send_value(Task *t,J *step) {
     if (!get(step,"from_tool")) return copy(get(step,"value"));
@@ -76,12 +101,14 @@ void peer_step(Run *r,Task *t) {
         if (i<0) {
             if (!t->receive_until) {
                 t->receive_until=now()+number(step,"timeout",2);
-                event(r,t,"peer_wait_start",D("channel",S(channel),"step",N(t->step)));
+                event(r,t,"peer_wait_start",D("channel",S(channel),"step",N(t->step),"sender",copy(get(step,"from"))));
             }
             t->blocked=true;
-            if (should_yield(r,t,step)) {
+            wait_reason(r,t,"message",str(step,"from"));
+            J *decision=yield_decision(r,t,step);
+            if (decision) {
                 t->resumed=true; release(r,t);
-                event(r,t,"peer_yield",D("policy",S(r->wait),"channel",S(channel),"sender",copy(get(step,"from"))));
+                event(r,t,"peer_yield",decision);
                 change(r,t,WAITING_MESSAGE,NULL);
             }
             return;
@@ -95,6 +122,7 @@ void peer_step(Run *r,Task *t) {
         src=str(v,"sender"); dst=t->id;
         char *buf=encode(get(v,"value")); bytes=buf?strlen(buf):0; free(buf);
         add(t->received,v);
+        wait_reason(r,t,"","");
         t->receive_until=0; t->blocked=false;
     }
     event(r,t,EQ(act,"send")?"peer_send":"peer_recv",

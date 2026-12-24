@@ -82,6 +82,32 @@ static void test_service(void) {
     out=CTL(0,"inspect",s,"lead"); assert(strstr(out,"received")); free(out);
     out=CTL(0,"pstree",s); assert(strstr(out,"lead [SUCCEEDED]")); free(out);
     free(CTL(2,"submit","examples/peer_review.json","--request-id","hello"));
+    char *chain=CTL(0,"submit","examples/dependency_review.json","--workers","1","--policy","adaptive","--id-only");
+    chain[strcspn(chain,"\r\n")]=0;
+    free(CTL(0,"wait",chain));
+    out=CTL(0,"watch",chain);
+    char *cursor=NULL;
+    int seq=0,handed=0,resumed=0;
+    for (char *line=strtok_r(out,"\n",&cursor);line;line=strtok_r(NULL,"\n",&cursor)) {
+        J *ev=parse(line);
+        assert(ev && EQ(str(ev,"workflow_id"),chain) && number(ev,"seq",0)==++seq);
+        if (EQ(str(ev,"event"),"peer_yield") && EQ(str(ev,"target"),"fetch")) handed=seq;
+        if (EQ(str(ev,"event"),"dispatch") && EQ(str(ev,"id"),"lead")) resumed=seq;
+        drop(ev);
+    }
+    assert(handed && resumed>handed); free(out);
+    char after[32]; snprintf(after,sizeof after,"%d",handed);
+    out=CTL(0,"watch",chain,"--after",after);
+    for (char *line=strtok_r(out,"\n",&cursor);line;line=strtok_r(NULL,"\n",&cursor)) {
+        J *ev=parse(line);
+        assert(ev && number(ev,"seq",0)==++handed);
+        drop(ev);
+    }
+    assert(handed==seq);
+    free(out); out=CTL(0,"inspect",chain,"lead");
+    J *lead=parse(out);
+    assert(number(lead,"dispatch_seq",0)==resumed && number(lead,"attempts",0)==1);
+    drop(lead); free(out); free(chain);
     FILE *f=fopen(flow,"w"); assert(f);
     fputs("{\"tasks\":[{\"id\":\"parent\",\"op\":\"spawn\",\"args\":{\"children\":"
           "[{\"id\":\"child\",\"op\":\"sleep\",\"args\":{\"seconds\":0.6}}]}}]}",f);
@@ -93,6 +119,8 @@ static void test_service(void) {
     free(CTL(0,"resume",id,"child"));
     stop_service(); start_service();
     out=CTL(0,"wait",id,"--timeout","5"); assert(strstr(out,"\"SUCCEEDED\":2")); free(out);
+    out=CTL(0,"watch",id);
+    assert(strstr(out,"\"segment\":1") && strstr(out,"\"recovered\"")); free(out);
     out=CTL(0,"inspect",id,"parent"); assert(strstr(out,"\"attempts\":1")); free(out);
     free(id);
     out=CTL(0,"submit","examples/team_review.json","--request-id","hello","--workers","1","--policy","adaptive","--peer-wait","on-demand","--id-only");

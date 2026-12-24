@@ -2,7 +2,11 @@
 
 AgentOS 是一个运行在 Linux 用户态的多 Agent 运行时。你可以用 JSON 描述任务、依赖和消息通道，也可以让模型根据目标生成计划。调度器在工作槽、内存和模型并发预算内执行任务，记录事件，并支持从 SQLite 检查点恢复工作流。
 
-[使用指南](docs/user-guide.md) · [运行时设计](docs/architecture.md) · [调度策略](docs/adaptive.md) · [基准复现](docs/baselines.md) · [Telecom 回放](docs/telecom.md) · [验收](docs/verification.md) · [演示提纲](docs/defense.md)
+[运行时控制台](docs/console.md) · [使用指南](docs/user-guide.md) · [运行时设计](docs/architecture.md) · [调度策略](docs/adaptive.md) · [基准复现](docs/baselines.md) · [Telecom 回放](docs/telecom.md) · [验收](docs/verification.md) · [演示提纲](docs/defense.md)
+
+## 打开本地控制台
+
+在浏览器中打开 [console/index.html](console/index.html)，无需启动服务。选择「多层依赖评审」并点「定位决策」，查看组长沿着评审和校验的依赖找到取数任务，释放一个工作槽。切换「阻塞等待对照」和「双槽并行对照」即可比较。支持导入 JSONL、实时跟随、逐步回放和单文件打包，详见[演示与采集指南](docs/console.md)。
 
 ## 从一个工作槽运行三个 Agent
 

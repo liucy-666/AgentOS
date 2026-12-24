@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>AgentOS · 运行时控制台</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="runtime.js"></script>
+<script defer src="demo.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header><div class="shell bar">
+    <div class="brand"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+        <path fill="#063f46" d="M1 23 17 14 33 23 17 32Z"/>
+        <path fill="#08a68b" stroke="white" stroke-width="1.6" d="M1 16 17 7 33 16 17 25Z"/>
+        <path fill="#2bd7ae" stroke="white" stroke-width="1.6" d="M1 9 17 0 33 9 17 18Z"/>
+    </svg>AgentOS <span>运行时控制台</span></div>
+    <div class="actions">
+        <span id="source" class="source">本地回放</span>
+        <button id="import" data-icon="folder">导入日志</button>
+        <input type="file" id="logFile" accept=".jsonl,.log,.ndjson,.txt" hidden>
+        <button id="follow" class="dark" data-icon="radio">实时跟随</button>
+        <button id="help" aria-label="使用帮助" data-icon="help" class="plain"></button>
+    </div>
+</div></header>
+<main class="shell">
+    <noscript>请在允许本地脚本运行的浏览器中打开此页面。</noscript>
+    <div id="notice" role="status" hidden></div>
+    <section class="heading">
+        <div>
+            <div class="title"><h1 id="title">加载工作流</h1><span id="status" class="badge"></span></div>
+            <div id="meta" class="meta"></div>
+        </div>
+        <div class="actions">
+            <label for="demo">演示场景</label><select id="demo"></select>
+            <button id="focus" data-icon="locate">定位决策</button>
+        </div>
+    </section>
+    <section class="metrics panel" id="metrics" aria-label="运行指标"></section>
+    <div class="workspace">
+        <div class="center">
+            <section class="panel topology">
+                <div class="panelHead"><h2>工作流拓扑</h2>
+                    <div class="legend"><span><i class="line"></i>任务依赖</span><span><i class="line dashed"></i>消息联系</span><span><i class="line lift"></i>让位</span></div>
+                </div>
+                <div id="graph" tabindex="0" aria-label="工作流关系图"></div>
+                <div class="capacity" id="capacity"></div>
+            </section>
+            <section class="panel timeline">
+                <div class="panelHead">
+                    <h2>调度时间线</h2>
+                    <div class="legend"><span><i class="swatch run"></i>执行</span><span><i class="swatch queued"></i>就绪</span><span><i class="swatch wait"></i>等待</span><span><i class="swatch msg"></i>等消息</span></div>
+                    <select id="axis" aria-label="选择时间线坐标"><option value="time">按时间</option><option value="event">按事件</option></select>
+                </div>
+                <div id="lanes"></div>
+                <div class="transport">
+                    <button id="play" class="play" aria-label="播放"></button>
+                    <button id="prev" class="plain" aria-label="上一条事件" data-icon="prev"></button>
+                    <button id="next" class="plain" aria-label="下一条事件" data-icon="next"></button>
+                    <input id="position" type="range" min="0" max="1" value="0" aria-label="按事件定位">
+                    <span id="counter"></span>
+                    <select id="speed" aria-label="每秒播放事件数"><option value="2">2 条/秒</option><option selected value="5">5 条/秒</option><option value="10">10 条/秒</option><option value="25">25 条/秒</option></select>
+                </div>
+            </section>
+        </div>
+        <aside class="panel inspector">
+            <div class="panelHead"><h2>调度决策</h2><span id="keyIndex"></span></div>
+            <div id="decision"></div>
+            <div id="detail"></div>
+        </aside>
+    </div>
+    <section class="panel events">
+        <div class="panelHead"><h2>事件记录 <small id="count"></small></h2>
+            <div class="actions">
+                <select id="filter" aria-label="筛选事件">
+                    <option value="all">全部事件</option><option value="selected">选中任务</option>
+                    <option value="decisions">调度与等待</option><option value="mail">消息通信</option>
+                    <option value="worker">进程与模型</option><option value="error">异常与恢复</option>
+                </select>
+                <button id="download" data-icon="save">导出摘要</button>
+            </div>
+        </div>
+        <div class="rows"><table>
+            <thead><tr><th>序号</th><th>时间</th><th>任务</th><th>事件</th><th>说明</th><th>尝试 / 调度</th></tr></thead>
+            <tbody id="records"></tbody>
+        </table></div>
+        <div id="pages"></div>
+    </section>
+    <footer><span>AgentOS · C11 Runtime</span><span id="fileInfo"></span></footer>
+</main>
+<dialog id="guide">
+    <form method="dialog"><button class="plain" aria-label="关闭" data-icon="close"></button></form>
+    <h2>查看运行时事件</h2>
+    <p>选择场景后，先点「定位决策」，再逐条播放。比较单槽、双槽和阻塞策略时，留意取数任务何时获得工作槽。播放速度按事件条数计算，时间线保留记录中的实际耗时。</p>
+    <h3>本地运行</h3>
+    <p>在 Linux 仓库根目录编译后，选用新的日志路径。导入完成的日志，或在运行过程中选择「实时跟随」。</p>
+    <pre>build/agentos run examples/dependency_review.json \
+  --workers 1 --policy adaptive \
+  --events build/review.jsonl</pre>
+    <h3>跟随守护进程</h3>
+    <pre>build/agentctl watch "$id" &gt; build/live.jsonl</pre>
+    <p>用桌面版 Edge 或 Chrome 选择实际写入的文件，页面每 0.5 秒检查新行。中断后可用 <code>watch "$id" --after N</code> 追加到同一文件，N 为最后的完整事件序号。浏览器不支持跟随时仍能导入静态日志。</p>
+    <p>每个日志只含一个工作流，最多 32 MiB 或 10 万条事件。重启后按序号衔接计时段，时间轴不包含服务停机时间。页面不发起网络请求，摘要和界面不展示提示词、结果正文与凭据。</p>
+</dialog>
+</body></html>

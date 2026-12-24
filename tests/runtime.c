@@ -87,6 +87,100 @@ static void peers(void) {
         drop(r);
     }
 }
+/* A redundant edge must not decide whether a single-slot workflow stalls. */
+static void dependency_review(void) {
+    for (int n=0;n<200;n++) {
+        Pool p; Run r; Error e={0};
+        pool_init(&p,1,192,1);
+        J *wf=load("examples/dependency_review.json");
+        if (n%2) add(get(at(get(wf,"tasks"),1),"deps"),S("fetch"));
+        J *opts=D("policy",S("adaptive"),"durable",B(true));
+        assert(init_run(&r,&p,wf,opts,NULL,e));
+        /* Bound scheduler steps instead of waiting for a wall-clock timeout. */
+        for (int step=0;step<32 && !tick(&r);step++) {}
+        assert(r.finished==4 && !p.busy && !p.reserved && !len(r.mail));
+        for (int k=0;k<4;k++) assert(r.tasks[k]->state==SUCCEEDED && r.tasks[k]->attempts==1);
+        int sent=0,received=0,yields=0,dispatches=0;
+        EACH(ev,r.pending) {
+            const char *kind=str(ev,"event");
+            if (EQ(kind,"peer_send")) sent++;
+            if (EQ(kind,"peer_recv")) received++;
+            if (EQ(kind,"dispatch")) dispatches++;
+            if (EQ(kind,"peer_yield")) {
+                yields++;
+                J *path=get(ev,"path");
+                assert(EQ(str(ev,"target"),"fetch") && EQ(str(ev,"sender"),"reviewer"));
+                assert(len(path)==(n%2?2:3) && EQ(text(at(path,0)),"reviewer"));
+                if (!(n%2)) assert(EQ(text(at(path,1)),"check"));
+                assert(EQ(text(at(path,len(path)-1)),"fetch"));
+            }
+        }
+        assert(sent==3 && received==3 && yields==1 && dispatches==5);
+        free_run(&r); pool_free(&p); drop(wf); drop(opts);
+    }
+    puts("PASS multi-hop peer admission, 100 runs per equivalent graph");
+}
+static void scheduling_edges(void) {
+    Error e={0}; Run r; Pool p;
+    pool_init(&p,2,192,1);
+    J *opts=D("policy",S("adaptive"),"durable",B(true),"memory_pressure",N(100));
+    J *wf=load("examples/peer_review.json");
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    for (int i=0;i<30 && !tick(&r);i++) {}
+    int dispatches=0;
+    EACH(ev,r.pending) {
+        assert(!one_of(str(ev,"event"),"peer_yield invalid_transition"));
+        if (EQ(str(ev,"event"),"dispatch")) dispatches++;
+    }
+    assert(r.finished==2 && dispatches==2);
+    free_run(&r); drop(wf);
+    /* Shared predecessor reached by two paths, in a shared pool. */
+    wf=load("examples/dependency_review.json");
+    J *tasks=get(wf,"tasks"), *extra=copy(at(tasks,2));
+    put(extra,"id",S("second"));
+    put(get(extra,"args"),"steps",parse("[{\"action\":\"send\",\"channel\":\"audit\",\"to\":\"lead\",\"value\":1}]"));
+    add(get(at(get(wf,"channels"),0),"members"),S("second"));
+    add(get(at(tasks,1),"deps"),S("second")); add(tasks,extra);
+    put(opts,"workers",N(1));
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    assert(!tick(&r));
+    Task *lead=lookup(&r,"lead");
+    assert(lead->state==WAITING_MESSAGE && lead->wake_target==lookup(&r,"fetch"));
+    assert(control(&r,lead,"pause",0,e) && control(&r,lead,"resume",0,e));
+    for (int i=0;i<40 && !tick(&r);i++) {}
+    assert(r.finished==5 && !p.busy && !len(r.mail));
+    for (int k=0;k<5;k++) assert(r.tasks[k]->state==SUCCEEDED);
+    free_run(&r); drop(wf);
+    /* A peer cannot borrow a second workflow's reservation. A blocked
+     * candidate neither spins nor emits one event per polling iteration. */
+    wf=load("examples/dependency_review.json");
+    put(at(get(wf,"tasks"),3),"memory_mib",N(160));
+    p.busy=1; p.reserved=64;
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    assert(!tick(&r) && lookup(&r,"lead")->held);
+    assert(!tick(&r));
+    int n=r.seq;
+    for (int i=0;i<32;i++) assert(!tick(&r));
+    assert(r.seq==n && p.busy==2 && EQ(lookup(&r,"lead")->wait_reason,"message"));
+    p.busy--; p.reserved-=64;
+    for (int i=0;i<32 && !tick(&r);i++) {}
+    assert(r.finished==4 && lookup(&r,"lead")->state==SUCCEEDED);
+    free_run(&r); drop(wf);
+    /* A genuine cycle of receives has no runnable producer. */
+    wf=load("examples/peer_review.json");
+    tasks=get(wf,"tasks");
+    cJSON_DeleteItemFromArray(get(get(at(tasks,0),"args"),"steps"),0);
+    put(opts,"workers",N(2));
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    for (int i=0;i<8;i++) assert(!tick(&r));
+    assert(r.active==2);
+    lookup(&r,"coder")->receive_until=now()-.01;
+    assert(!tick(&r) && lookup(&r,"coder")->state==FAILED);
+    cancel_run(&r,"cancelled");
+    assert(r.finished==2 && !p.busy && !p.reserved);
+    EACH(ev,r.pending) assert(!one_of(str(ev,"event"),"peer_yield invalid_transition"));
+    free_run(&r); drop(wf); drop(opts); pool_free(&p);
+}
 static void checkpoint(void) {
     Pool p; Run r; Error e={0};
     pool_init(&p,1,96,1);
@@ -113,7 +207,11 @@ static void checkpoint(void) {
     assert(coder->attempts==1 && reviewer->attempts==1 && !len(r.mail));
     assert(len(coder->received)==1 && len(reviewer->received)==2);
     int sends=0;
-    EACH(row,r.pending) if (EQ(str(row,"event"),"peer_send")) sends++;
+    EACH(row,r.pending) {
+        assert(number(row,"segment",-1)==1 && EQ(str(row,"workflow_id"),r.workflow_id));
+        assert(!EQ(str(row,"event"),"invalid_transition"));
+        if (EQ(str(row,"event"),"peer_send")) sends++;
+    }
     assert(sends==2 && !p.busy && !p.reserved);
     free_run(&r); pool_free(&p); drop(wf); drop(opts);
 }
@@ -169,7 +267,7 @@ static void plans(void) {
     drop(reply); drop(good); drop(t.spec);
 }
 int main(void) {
-    validation(); scenarios(); peers(); checkpoint(); context(); prefix_routing(); plans();
+    validation(); scenarios(); peers(); dependency_review(); scheduling_edges(); checkpoint(); context(); prefix_routing(); plans();
     puts("PASS validation, atomic spawn, retries, limits, pressure, peer order, checkpoint recovery, context, prefix routing, planner authorization");
     return 0;
 }

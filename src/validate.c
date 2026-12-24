@@ -113,11 +113,13 @@ static bool visit(Run *r,Task *t,char *e) {
     if (t->depth==-1) return reject(e,"dependency cycle involving %s",t->id);
     if (t->depth) return true;
     t->depth=-1;
-    int depth=1;
+    int depth=1, n=len(get(t->spec,"deps"));
+    if (n && !(t->deps=calloc(n,sizeof *t->deps))) return reject(e,"out of memory");
     EACH(k,get(t->spec,"deps")) {
         Task *dep=lookup(r,text(k));
         if (!dep) return reject(e,"%s: unknown dependency %s",t->id,text(k));
         if (!visit(r,dep,e)) return false;
+        t->deps[t->ndeps++]=dep;
         if (depth<=dep->depth) depth=dep->depth+1;
     }
     t->depth=depth;
@@ -128,7 +130,7 @@ static void discard_task(Run *r,Task *t) {
     release(r,t);
     context_free(r,&t->ctx);
     drop(t->spec); drop(t->result); drop(t->received); drop(t->tool); drop(t->reply);
-    free(t);
+    free(t->deps); free(t);
 }
 bool register_tasks(Run *r,Task *parent,J *batch,Context *base,char *e) {
     int before=r->count;
@@ -141,6 +143,7 @@ bool register_tasks(Run *r,Task *parent,J *batch,Context *base,char *e) {
         if (lookup(r,id)) { reject(e,"duplicate task id %s",id); drop(s); goto rollback; }
         Task *t=calloc(1,sizeof *t);
         if (!t) { reject(e,"out of memory"); drop(s); goto rollback; }
+        t->index=r->count;
         r->tasks[r->count++]=t;
         t->fd=t->backend=-1;
         t->spec=s; t->id=id; t->op=str(s,"op"); t->parent=parent;
@@ -183,6 +186,9 @@ void free_run(Run *r) {
 }
 bool init_run(Run *r,Pool *pool,J *wf,J *opts,FILE *log,char *e) {
     *r=(Run){.pool=pool,.log=log,.started=now(),.live=flag(opts,"live"),.compress=!flag(opts,"no_compression")};
+    struct timespec ts={0};
+    timespec_get(&ts,TIME_UTC);
+    snprintf(r->workflow_id,sizeof r->workflow_id,"local-%lld-%09ld",(long long)ts.tv_sec,ts.tv_nsec);
     r->tasks=calloc(MAX_TASKS,sizeof(Task *));
     if (flag(opts,"durable")) r->pending=ARR();
     r->mail=ARR(); r->channels=OBJ(); r->opts=copy(opts);
@@ -199,7 +205,7 @@ bool init_run(Run *r,Pool *pool,J *wf,J *opts,FILE *log,char *e) {
         !isobj(wf) || (get(wf,"context") && !strings(get(wf,"context")))) {
         reject(e,"invalid workflow or capacity"); goto bad;
     }
-    event(r,NULL,"run",D("policy",S(r->policy),"peer_wait",S(r->wait),"workers",N(r->max_workers),
+    event(r,NULL,"run",D("schema",N(2),"policy",S(r->policy),"peer_wait",S(r->wait),"workers",N(r->max_workers),
           "model_slots",N(r->max_models),"memory_mib",N(r->memory)));
     if (!channel_setup(r,get(wf,"channels"),e)) goto bad;
     J *base=OBJ();

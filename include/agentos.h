@@ -69,7 +69,11 @@ typedef enum { WAITING, READY, RUNNING, WAITING_MESSAGE, SUSPENDED,
 typedef struct Task {
     J *spec, *result, *received, *tool;
     const char *id, *op;
-    struct Task *parent;
+    struct Task *parent, **deps;
+    int index, ndeps, dispatch_seq;
+    struct Task *wake_target;
+    char wait_reason[32], wait_for[101];
+    double wait_since;
     State state, previous;
     Context ctx;
     Error error;
@@ -101,6 +105,8 @@ typedef struct Run {
     int max_workers, max_models, memory;
     long long tokens;
     double started, last_grant, wall;
+    char workflow_id[64];
+    int segment;
     const char *policy, *wait, *root;
     bool live, compress, cancelled, dirty;
     FILE *log;
@@ -133,6 +139,8 @@ void worker_signal(Task *, bool);
 void peer_step(Run *, Task *);
 bool peer_ready(Run *, Task *);
 bool admits(Run *, Task *, Task *);
+const char *blocked_by(Run *, Task *, Task *);
+void wait_reason(Run *, Task *, const char *, const char *);
 void sample_pool(Pool *, const char *);
 int allowance(Run *, Task *);
 void pool_init(Pool *, int, int, int);
