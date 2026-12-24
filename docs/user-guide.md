@@ -1,126 +1,130 @@
-# AgentOS 0.4.0 用户指南
+# AgentOS C 版使用指南
 
-面向一台 Linux 主机上的一个用户。AgentOS 管理工作流、进程、预算和消息，底层仍由 Linux 内核管理 CPU、内存和命名空间。它没有多租户认证、跨主机调度或共享公网接口。请让本地控制套接字和状态库只对本人可读写。
+按 [README](../README.md) 完成构建。下文命令从仓库根目录运行。已安装到 PATH 的用户可省略 `build/` 前缀。`agentos --help`、`agentosd --help` 和 `agentctl --help` 分别列出三个入口。
 
-## 一次性运行
-
-在 Linux 仓库根目录安装。使用 Python 3.10 或更高版本，确认解释器提供 `os.memfd_create`，系统允许 Unix 域套接字和进程间描述符传递。Windows 可以先进入 Ubuntu WSL。虚拟环境与 SQLite 状态目录放在支持 Unix 权限的 Linux 文件系统。仓库和实测产物可以留在挂载盘上。
+## 1. 从本地工作流开始
 
 ```bash
-python3 -m venv "$HOME/.venvs/agentos"
-source "$HOME/.venvs/agentos/bin/activate"
-python -m pip install .
-agentos doctor
-agentos run examples/team_review.json --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
+build/agentos run - <<'JSON'
+{
+  "context": ["ABC0123456789"],
+  "tasks": [
+    {"id":"read","op":"read_context","context_windows":{"0":[3,6]}},
+    {"id":"finish","op":"sleep","args":{"seconds":0.02},"deps":["read"]}
+  ]
+}
+JSON
 ```
 
-`agentos doctor` 报告 `bwrap` 可执行文件路径。设置 `AGENTOS_CGROUP_ROOT` 后，`cgroup_root` 还列出目录是否存在、是否可写、已启用的控制器和 `sandbox_ready`。未设置时该字段为 `null`。自检只读取配置，不会启动沙箱。
+`read` 读取 `012`，在 `states.read.result.sha256` 中返回摘要。`finish` 等它成功后才运行。以 `-` 作为输入从标准输入读取 JSON，也可直接给文件名。每次运行输出一个汇总对象，包括 `counts`、`states`、`peak_context`、`tokens` 和 `elapsed_ms`。
 
-安装已有 wheel 时可将 `pip install .` 换成 `pip install /path/to/agentos_runtime-0.4.0-py3-none-any.whl`。运行包只依赖 Python 标准库和 Linux 系统接口。第三方框架仅用于对照实验。
+| 字段 | 规则 |
+| --- | --- |
+| `tasks` | 至少一个任务，含后续生成的子任务在内至多 1024 个 |
+| `id`、`op` | ID 非空、唯一且不超过 100 个 UTF-8 字节。操作名见下表 |
+| `args`、`deps` | 参数对象和不重复的前置任务 ID 数组。缺省分别为空对象和空数组 |
+| `memory_mib` | 32 到 4096，默认 96，且不能超过池容量 |
+| `cpu_seconds`、`timeout` | CPU 秒数为 1 到 600 的整数，默认 2。单次任务时限 0.05 到 600 秒，默认 5 |
+| `retries`、`priority` | 额外尝试次数 0 到 5，优先级 −10 到 10，默认均为 0 |
+| `cpu_percent`、`pids_max`、`io_max` | cgroup 配额。CPU 为 1 到 100，进程数为 4 到 4096。可选的单行 `io_max` 还需要 I/O 控制器 |
 
-预期三个任务均为 `SUCCEEDED`，`lead` 先收到 `reviewer`，再读取之前到达的 `tester` 消息。加 `--live` 看状态转换，加 `--events` 指定一个新文件保存事件。一次性运行退出后没有常驻服务。
+| 操作 | 用途 |
+| --- | --- |
+| `sleep`、`read_context` | 可控等待、检查上下文切片 |
+| `spawn` | 用 `args.children` 一次注册一批子任务，自动加上对父任务的依赖 |
+| `peer_exchange` | 按 `args.steps` 发送、接收消息或调用工具，见[双人评审](../examples/peer_review.json) |
+| `tool`、`sandbox` | 在工作区副本中调用 JSON 工具或执行指定动作 |
+| `delegate`、`model`、`context_summary` | 目标分解、模型调用和上下文摘要 |
+| `plan`、`analyze`、`propose`、`verify`、`integrate` | [离线 Unicode 修复](../examples/unicode_repair.json)的内置步骤 |
+| `repository_plan` | 启动[仓库修复流程](../examples/repository_repair.json)，后续反馈、提案和验证节点自动生成 |
+| `crash`、`crash_once`、`memory_probe`、`cpu_bound` | [故障隔离用例](../examples/failure_isolation.json)，用于检验失败、重试和资源限制 |
 
-## 常驻服务
+顶层 `context` 为字符串数组。任务先按 `context_indices` 选取和排序，再用 `replace` 覆盖选中块，接着 `append` 新块，最后应用 `context_windows`。每个视图最多 128 个块，索引从 0 开始。窗口 `[start,end)` 按字节计数，边界要对齐 UTF-8 字符。子任务看到的是父任务处理后的视图。
 
-不执行外部程序时可直接运行 `agentosd --workers 2`，与下文的双 Worker 示例保持一致。运行自定义工具或检查仓库需要 bubblewrap、可用的用户命名空间和可写的 cgroup v2 委派。临时服务可在有创建 systemd scope 权限的终端启动。
+## 2. 设置资源和保留事件
 
 ```bash
-bash scripts/with-cgroup.sh "$HOME/.venvs/agentos/bin/agentosd" --workers 2 --memory-mib 512
+out=$(mktemp -d build/run.XXXXXX)
+build/agentos run examples/team_review.json --workers 1 --memory-mib 96 \
+  --policy adaptive --wall-seconds 15 --events "$out/events.jsonl" --live > "$out/result.json"
+build/agentos ps "$out/events.jsonl"
+build/agentos pstree "$out/events.jsonl"
+build/agentos inspect "$out/events.jsonl" lead
+build/agentos context "$out/events.jsonl"
 ```
 
-若系统级 scope 要求管理员认证，且用户级 systemd 已获三个控制器的委派，可改用以下命令。
+`--events` 只创建新文件，`--live` 将事件写到标准错误。日志和结果可能包含输入内容及模型回复，分享前请检查。离线查询按事件重建状态。`inspect` 的 `worker_exits` 列出各次进程退出信息。
+
+| 本地运行参数 | 含义 |
+| --- | --- |
+| `--workers N`、`--memory-mib N`、`--model-slots N` | 默认 3 个工作槽、288 MiB 预留池和 1 个模型槽 |
+| `--policy fifo\|aware\|adaptive` | 本地默认 `fifo`，选择方法见[调度说明](adaptive.md) |
+| `--peer-wait block\|always\|on-demand` | `adaptive` 默认按需让位，其他策略默认阻塞。`--yield-on-receive` 等同 `always`，不能重复指定 |
+| `--memory-pressure P` | PSI 阈值，范围 0 到 100，默认 10。设为 0 可复现并发压到 1 的情况 |
+| `--token-budget N`、`--wall-seconds N` | 达到已报告的令牌数或工作流时限后取消未完成任务。并发中的模型调用可能超出令牌预算 |
+| `--no-compression` | 关闭块压缩，仍保留内容去重和共享 |
+| `--cgroup-root DIR` | 指定已委派的 cgroup v2 目录，也可设置 `AGENTOS_CGROUP_ROOT` |
+
+## 3. 守护进程与在线控制
+
+一个终端运行 `build/agentosd`。默认共享 4 个工作槽、768 MiB 和 2 个模型槽，每个工作流默认使用至多 2 个工作槽，默认策略为 `aware`。服务启动时可用 `--per-workflow-workers` 调整单工作流默认值。客户端提交时可以指定 `--workers`、`--model-slots`、`--policy`、`--peer-wait`、`--token-budget` 和 `--wall-seconds`。共享池总容量由服务控制。
+
+在另一个终端提交任务。相同的 `--request-id`、工作流和配置会返回相同的 ID。若想重跑一次，请换用新的请求 ID 或省略该选项。
 
 ```bash
-systemd-run --user --scope -p Delegate=yes bash scripts/with-cgroup.sh --inside "$HOME/.venvs/agentos/bin/agentosd" --workers 2 --memory-mib 512
+build/agentctl validate examples/unicode_repair.json
+id=$(build/agentctl submit examples/unicode_repair.json --request-id unicode-demo --id-only)
+build/agentctl watch "$id" --after 0
+build/agentctl wait "$id" --timeout 30
+build/agentctl inspect "$id" audit
+build/agentctl pstree "$id"
 ```
 
-已有专属可写委派子树时可运行 `agentosd --cgroup-root /path/to/delegated`。启动时会检查 `cgroup.subtree_control` 中的 `cpu memory`，工具沙箱还需 `pids`。不要传入共享的 cgroup 根目录。指定套接字或数据库路径时，父目录须归当前用户所有，且组和其他用户无访问权限（建议目录权限 `700`）。服务启动后，在第二个终端进入同一仓库并激活相同环境。
+| 命令 | 作用 |
+| --- | --- |
+| `status`、`top --once`、`ps [ID]` | 查看服务、资源和工作流或任务列表。终端上的 `top` 可持续刷新 |
+| `validate FILE`、`submit FILE`、`run FILE` | 仅校验、提交后立即返回、提交并等待。可用 `-` 输入工作流 |
+| `watch ID --after N`、`result ID`、`wait ID --timeout N` | 从指定序号之后追踪事件、立即查询结果、最多等待 N 秒 |
+| `pstree ID`、`inspect ID TASK` | 查父子关系和节点详情。失败任务也可查询，详情包含 `error` |
+| `pause ID TASK`、`resume ID TASK` | 暂停或恢复活动任务。暂停进程会继续占用已预留资源 |
+| `reprioritize ID TASK N`、`kill ID TASK`、`cancel ID` | 调整优先级、取消单个任务、取消整个工作流 |
+| `check DIR` | 在独立副本中分别运行 `make all` 和 `make test`，需要可用沙箱 |
+
+控制套接字默认使用 `$XDG_RUNTIME_DIR/agentos/control.sock`。没有这个环境变量时，使用状态目录 `${XDG_STATE_HOME:-$HOME/.local/state}/agentos`。数据库位于状态目录的 `checkpoints-c.sqlite3`，与旧版数据库分开，不自动导入旧记录。自定义路径使用 `agentosd --socket PATH --database PATH`。直接父目录须由当前用户所有且仅本人可访问，建议权限 `0700`。客户端写成 `agentctl --socket PATH status`。
+
+正常执行返回 0。工作流失败或取消返回 1，无效输入或请求失败返回 2，`result` 在工作流运行中返回 3。`wait` 超时返回 124，后台工作继续运行。详见[恢复语义](architecture.md)。
+
+## 4. 模型与工具
+
+设置 `AGENTOS_MODEL_BASE_URL`、`AGENTOS_MODEL`，以及服务所需的 `AGENTOS_MODEL_API_KEY`。运行时在基础地址后添加 `/chat/completions`。也可使用本人所有、权限 `0600` 的普通文件 `${XDG_CONFIG_HOME:-$HOME/.config}/agentos/model.json`，键为 `base_url`、`model`、`api_key`。环境变量优先。`AGENTOS_MODEL_STREAM=1` 请求流式响应。可用 `AGENTOS_MODEL_BACKENDS` 提供逗号分隔的多个可信基础地址，环境变量中的密钥会用于这些地址。守护进程模式要在服务端配置模型。
 
 ```bash
-source "$HOME/.venvs/agentos/bin/activate"
-agentctl status
-agentctl top --once
-agentctl run examples/team_review.json --workers 1 --peer-wait on-demand --policy fifo
+build/agentos doctor
+build/agentos goal '概括这段代码如何处理重复行，并引用原文' \
+  --context-file examples/text_review.c --timeout 90 --wall-seconds 240
 ```
 
-`status` 显示模型名、资源预留和 `sandbox_configured`。后者检查 `bwrap` 命令、委派目录的写入和访问权限，以及委派目录下 `cpu`、`memory`、`pids` 三个控制器是否同时启用，实际执行仍可能受主机命名空间策略限制。`top` 在交互终端每秒刷新工作流与各状态的任务数。`reserved_mib` 是调度预算之和，不能当进程物理内存用量。守护进程的 `--memory-mib` 控制准入，配置 cgroup 后每个 Worker 另有 `memory.max`。需要整组硬上限时，应在上级服务或 scope 设置 `MemoryMax` 等资源控制。
+目标长度上限为 4096 字节。可重复传入最多 128 个 UTF-8 文件，连同文件名标题总计不超过 64 KiB。运行前请确认可以向所选服务发送目标、上下文、工具输出和依赖结果。调用可能产生费用。
 
-要让 systemd 用户管理器在登录后启动服务，可在激活安装环境后执行 `bash scripts/install-user-service.sh`。如已获得三个控制器的用户委派，可以用 `bash scripts/install-user-service.sh --sandbox`。二选一即可。脚本写入用户配置下的 `systemd/user/agentos.service`，遇到已有文件会停止。用 `systemctl --user status agentos.service` 检查，用 `journalctl --user -u agentos.service` 查错，用 `systemctl --user disable --now agentos.service` 停用。前台实例和 systemd 实例不要同时使用同一个数据库或套接字。
-
-## 按工作流开启自适应调度
-
-服务启动后，在另一个终端提交并发工作流。每个工作流可以使用最多两个 Worker，所有工作流仍共享启动服务时指定的总限额。
+先用独立程序验证文本去重，再选择是否接入模型。
 
 ```bash
-for i in 1 2 3 4; do
-  agentctl submit examples/team_review.json --policy adaptive --workers 2 --id-only
-done
-agentctl top --once
+printf 'Straße\nTest\nSTRASSE\n' | build/text-review -
 ```
 
-`agentctl watch 工作流ID` 可回看每次 `admission`。其中 `limit` 是当时的全局自适应上限，`active` 是本次派发前的全局占用，`waited_ms` 为候选就绪和本工作流上次获调度两者中较晚时刻算起的等待。服务空闲时，`top` 保留最近一次自适应决策。直接调用 Python 客户端时可以用 `client.submit(workflow, policy="adaptive")`。
-
-该策略默认启用 `on-demand`。手动指定 `--peer-wait block` 会让等待者占用 Worker，名额不足时可能等到超时。使用 Linux 的内存反馈需要可读的委派 cgroup，且本组或其祖先设置有限的 `memory.max` 或 `memory.high`。没有此条件时仍有任务预算、工作流间排序和可用的 PSI 读数。详见[调度机制及数据](adaptive.md)。
-
-## 查看、等待与取消
+预期 `duplicates` 为 `[[1,3]]`。在允许创建临时 systemd scope 并支持非特权命名空间的 Linux 主机上，可运行下列示例。
 
 ```bash
-agentctl validate examples/peer_review.json --workers 1 --peer-wait on-demand
-id=$(agentctl submit examples/peer_review.json --request-id review-001 --id-only --workers 1 --peer-wait on-demand)
-agentctl watch "$id"
-agentctl ps "$id"
-agentctl inspect "$id" coder
-agentctl wait "$id" --timeout 30
-agentctl result "$id"
+sample=$(mktemp)
+printf 'Straße\nTest\nSTRASSE\n' > "$sample"
+bash scripts/with-cgroup.sh build/agentos goal '用 duplicates 工具找出重复行' \
+  --context-file "$sample" --tools examples/review-tools.json
 ```
 
-- `validate` 检查任务依赖、上下文范围、预算以及 `peer_exchange` 通道成员与收发字段，不执行脚本或探测外部 API。`--request-id` 适合网络或终端断开后重试提交，服务端将默认等待策略和等价的别名统一处理。CLI 与 SDK 用相同请求 ID、工作流和有效参数重试时会得到同一个工作流 ID。更改工作流或预算会被拒绝。想重新执行时使用新 ID。它不会检查路径指向的文件是否改变。
-- 常用在线控制命令包括 `agentctl pause WORKFLOW_ID TASK_ID`、`agentctl resume WORKFLOW_ID TASK_ID`、`agentctl kill WORKFLOW_ID TASK_ID`、`agentctl reprioritize WORKFLOW_ID TASK_ID PRIORITY`（`PRIORITY` 为 `-10` 到 `10` 的整数）、`agentctl cancel WORKFLOW_ID`、`agentctl watch WORKFLOW_ID --after N`、`agentctl wait WORKFLOW_ID --timeout SECONDS`。其中 `pause`/`resume`/`kill`/`reprioritize` 仅作用于单个任务。`wait` 的超时只结束客户端等待。`--wall-seconds` 是整个工作流的时间预算。
-- `run`、`goal`、`wait`、`result` 成功返回 0，失败或取消返回 1，参数或连接错误返回 2，尚未结束的 `result` 返回 3，客户端超时返回 124，用户中断（`Ctrl+C`）返回 130。`watch` 正常读完事件流即返回 0，脚本判断成败请使用 `wait` 或 `result`。结果过大时可用 `inspect` 读取单个任务。离线 `agentos context` 返回逻辑字节数达到峰值时的存储统计。
-- 套接字默认放在 `$XDG_RUNTIME_DIR/agentos`，若缺失则回退到状态目录。SQLite 默认放在 `${XDG_STATE_HOME:-$HOME/.local/state}/agentos`。切换 `--socket` 需在客户端子命令前指定。重新启动时沿用同一数据库。已有状态库在升级前宜停止服务并备份。收发消息、用户输入和模型返回可能包含私密内容，记录由本机用户自行管理。
+[工具清单](../examples/review-tools.json)由用户指定 `description`、`workspace`、固定的 `argv` 和可选 `context_indices`。清单中的相对目录以清单所在目录为基准，直接编写 `tool` 任务时要用绝对路径。工具从标准输入读取含 `context`、`dependencies` 和 `input` 的对象，成功时以 0 退出并向标准输出写一个 JSON 对象。规划器只能选择已声明的工具。外部命令需要可用的 bubblewrap 和 cgroup v2 委派，条件不足会失败。
 
-在线 `agentctl pstree WORKFLOW_ID` 和离线 `agentos pstree EVENTS.jsonl` 均按父子派生关系缩进。行尾的 `(deps: a, b)` 列出该任务的直接依赖。静态 DAG 中没有父任务的节点也会显示依赖。
+## 5. 仓库修复与常驻安装
 
-## 检查真实项目
+`bash scripts/demo-repository.sh` 使用 [C 示例仓库](../examples/repair)中的 `take_count` 越界错误，先定位源码并运行基线测试，再调用模型提出替换片段，默认最多验证三轮。脚本会给出临时证据目录，对通过测试的补丁执行 `patch --dry-run`。原文件不被覆盖。
 
-```bash
-agentctl check /path/to/project --tests tests
-```
-
-两个进程在独立临时副本中分别执行 `python3 -m compileall -q .` 和 `python3 -m unittest discover -s tests`。命令非零会导致任务失败。工具使用沙箱内的系统 Python，不能访问项目的 `.venv` 或网络。需要项目依赖时请先确认目标系统 Python 已提供这些包。区分通过、零用例及跳过时要阅读测试摘要。原始目录不会收到输出文件。每个任务在启动时单独制作副本，需要一致输入时应使用固定检出版本。
-
-## 让自己的应用接入
-
-```bash
-printf 'AgentOS\nhello\nAGENTOS\n' > /tmp/agentos-lines.txt
-python examples/text_review.py /tmp/agentos-lines.txt
-```
-
-[这个例子](../examples/text_review.py)的第一个角色对每行调用 `strip().casefold()`，第二个只读取前者的输出并给出重复行号，预期 `duplicates` 为 `[[1, 3]]`。将 `op` 设为 `tool` 并提供绝对路径 `args.workspace`、命令数组 `args.argv` 和可选 `args.input`。每个工具在独立副本运行，标准输入是一份 JSON，含 `input`、`dependencies`、`context`。进程应以 0 退出并向标准输出（`stdout`）打印一个 UTF-8 JSON 对象。标准错误（`stderr`）中的诊断日志与 JSON 解析隔离，标准输出与标准错误合计上限仍为 48 KiB。任意安装在宿主系统且挂入沙箱的解释器都能使用这套协议。
-
-Python 调用直接使用 `from agentos.client import Client`。`Client().run(workflow)` 返回含状态的结果对象。异步提交可用 `key = Client().submit(workflow, workers=1, peer_wait="on-demand")`，再按需调用 `events(key)`、`wait(key)` 或 `cancel(key)`。SDK 为同步接口，每次调用建立独立的本地连接。
-
-双向协作可以在 `peer_exchange` 的步骤中执行 `{"action":"tool","args":{...},"from_peer":true}`，最近收到的值按发送者 ID 放进 `dependencies`。发送时用 `value` 指定内容，或用 `from_tool` 指定非空字段名列表，从前面最近一次 `tool` 或 `sandbox` 的结果中选取字段。消息上限 32 KiB，`recv.from` 选择发送者。普通工作流没有声明消息步骤时，调度器只按 `deps` 等待上游终态。
-
-## 自然语言目标
-
-服务进程从本地用户的 `${XDG_CONFIG_HOME:-$HOME/.config}/agentos/model.json` 读取 `base_url`、`model`、`api_key`。建议设置文件权限为 `600`，组和其他用户不能有任何权限，密钥不随安装包分发。也可在启动前使用 README 里的环境变量。`agentctl status` 的模型字段只显示模型名。确认允许发送内容后再运行下面的命令。
-
-```bash
-agentctl goal '找出标签归一化的边界条件并给出修改建议' --context-file agentos/_example_labels.py --wall-seconds 180 --token-budget 6000
-```
-
-两种 `goal` 命令都允许重复传入 `--context-file`，最多 128 个文件。UTF-8 文件内容与每个文件的 `File: 文件名\n` 头部合计最多 64 KiB。模型分支收到子任务和完整的原始目标，附件仍按规划器选中的索引传递。规划、分析和汇总都会访问配置的模型服务。Token 预算按服务已报告用量执行，已在途的请求仍可能计费。常驻服务重启时已确认的消息和工具步骤从检查点继续，尚未确认的外部请求可能再次执行。具体保证见[架构说明](architecture.md)。
-
-### 允许规划器调用工具
-
-在仓库根目录执行以下命令。示例要求常驻服务已配置模型、bubblewrap 和委派的 cgroup。单次运行时可将 `agentctl` 换成 `python3 -m agentos`，并用 `--cgroup-root` 指定委派目录。
-
-```bash
-printf 'One\nTwo\n one\n' > lines.txt
-agentctl goal '查找忽略大小写和首尾空格后的重复行，列出行号' --context-file lines.txt --tools examples/review-tools.json
-```
-
-省略 `--tools` 时只生成模型分支。提供[工具清单](../examples/review-tools.json)后，规划器可按名称选用工具，后续分支和汇总能读取工具返回的 JSON 对象。清单中的 `workspace` 相对于清单目录解析，`argv` 固定，`context_indices` 从 0 开始，默认不直接传入附件。自定义工作流可把同样的清单写入 `delegate.args.tools`，此时工作目录要用绝对路径。
-
-只授权可信工具。工具从标准输入读取模型提供的 `input`、指定的 `context` 和上游 `dependencies`。模型可以在输入中转述已读内容，工具应把输入当作数据处理。工具输出会发送到模型服务。
+需要登录后自动拉起服务时，先运行 `make install PREFIX="$HOME/.local"` 并将 `$HOME/.local/bin` 加入 PATH。执行 `bash scripts/install-user-service.sh` 会创建并启动当前用户的 systemd 服务。具备委派条件的主机可在安装时加 `--sandbox`。脚本拒绝覆盖已有单元文件。可用 `systemctl --user status agentos.service` 查看状态。

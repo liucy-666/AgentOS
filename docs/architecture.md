@@ -1,106 +1,53 @@
-# AgentOS 系统设计
+# AgentOS C 运行时设计
 
-```mermaid
-flowchart LR
-    CLI[agentctl] -->|Unix 域 Socket| Scheduler[agentosd 调度与控制]
-    Scheduler <-->|检查点与事件| State[(SQLite WAL)]
-    Scheduler <-->|控制帧与 memfd 描述符| Worker[独立 Worker]
-    Worker -->|工具任务| Sandbox[Linux 命名空间与 cgroup]
-    Worker -->|模型任务| Backend[Chat Completions 推理端点]
-    Backend -->|流式文本与用量| Worker
-    Scheduler -->|选取空闲后端| Prefix[前缀树]
-```
+## 从提交到完成
 
-## Agent 控制块与恢复
+`agentos run` 在本地创建一个资源池和一个工作流。`agentosd` 在同一事件循环中交替推进多个工作流，`agentctl` 通过用户私有的 Unix 套接字发送请求。两个入口复用同一套验证、调度和执行代码。核心数据结构见 [agentos.h](../include/agentos.h)。
 
-控制块记录任务描述、父节点、依赖、状态、尝试次数、预算、上下文引用和结果。节点从 `WAITING` 进入 `READY`，资源准入后进入 `RUNNING`。操作员可以暂挂或恢复待运行和运行中的节点。取消、失败和跳过沿依赖边传播，独立节点继续调度。Linux cgroup 可冻结工作单元，未配置 cgroup 的可信 Worker 使用进程组信号暂停和恢复。
-
-```mermaid
-stateDiagram-v2
-    [*] --> WAITING
-    WAITING --> READY: 依赖全部成功
-    WAITING --> SKIPPED: 依赖失败或取消
-    READY --> RUNNING: 资源准入
-    RUNNING --> WAITING_MESSAGE: 保存进度并释放 Worker
-    WAITING_MESSAGE --> READY: 消息到达或重试
-    WAITING_MESSAGE --> SUCCEEDED: 自适应模式完成末步收信
-    WAITING_MESSAGE --> FAILED: 等待超时且用尽重试
-    RUNNING --> READY: 失败且仍有重试预算
-    RUNNING --> SUCCEEDED: 结果提交
-    RUNNING --> FAILED: 尝试用尽
-    WAITING --> SUSPENDED: 暂停
-    READY --> SUSPENDED: 暂停
-    RUNNING --> SUSPENDED: 冻结 Worker
-    WAITING_MESSAGE --> SUSPENDED: 暂停等待
-    SUSPENDED --> WAITING: 恢复依赖等待
-    SUSPENDED --> READY: 恢复排队
-    SUSPENDED --> RUNNING: 解冻 Worker
-    SUSPENDED --> WAITING_MESSAGE: 恢复消息等待
-    SUSPENDED --> FAILED: Worker 提前退出
-    WAITING --> CANCELLED
-    READY --> CANCELLED
-    RUNNING --> CANCELLED
-    WAITING_MESSAGE --> CANCELLED
-    SUSPENDED --> CANCELLED
-```
-
-守护进程通过 SQLite WAL 保存事件和任务快照，派生节点与父节点完成状态在同一事务中提交。恢复按父子关系重建共享上下文，保留已完成节点的结果，重新执行中断尝试，最多额外恢复 `retries + 1` 次。Worker 绑定父进程退出信号。带 cgroup 的任务还会在恢复前清理事件中已记录的任务控制组。远程模型请求在结果提交前中断时可能再次调用，工具修复在临时副本中执行。
-
-首次提交时，守护进程检查静态 `peer_exchange` 收发通道、成员资格和消息字段，并分析任务字段、资源上限、重复 ID、缺失依赖和环。依赖环检查沿边更新入度，动态派生沿用同一校验。上下文预校验使用原文 UTF-8 字节长度检查切片范围，无需分配 `memfd`。
-
-## 通信与工具隔离
-
-客户端通过用户私有 Unix 域 Socket 发送换行分隔的 JSON。`watch` 从指定事件序号续读，在线收到 Worker 的文本进度和模型用量。Worker 使用 `SOCK_SEQPACKET` 与运行时通信，控制帧上限 64 KiB。超过 16 KiB 的请求参数、依赖结果或回复以封存 `memfd` 传入，JSON 载荷上限 16 MiB。接收端校验文件大小、封存标志和描述符数，再读取内容。大载荷省去 Socket 内联传输，JSON 解码仍需物化数据。
-
-```mermaid
-sequenceDiagram
-    participant C as Coder Worker
-    participant R as Runtime 与命名通道
-    participant V as Reviewer Worker
-    V->>R: peer recv
-    Note over R,V: 等待消息，Worker 超时预算继续计时
-    C->>R: peer send 元数据与 SCM_RIGHTS
-    Note over C,R: 大消息放在封存的 memfd，控制帧只含文件大小及描述符
-    R-->>C: peer_reply queued
-    R-->>V: peer_reply 发送者与消息
-    V->>R: peer send 评审意见
-    C->>R: peer recv
-    R-->>C: peer_reply 评审意见
-```
-
-| 帧 | 数据与作用 |
+| 对象 | 职责 |
 | --- | --- |
-| 引导帧 | 任务 ID、操作与预算，另传上下文描述符及参数与依赖结果 |
-| `limits`、`metric`、`progress` | Worker 限额、模型用量和进度通知 |
-| `peer`、`peer_reply` | 成员发送、限时接收、入队确认与错误 |
-| `result` | Worker 最终结果以及可选的派生任务 |
+| `Pool` | 记录全局工作槽、内存预留、模型槽、后端占用和系统压力 |
+| `Run` | 管理一个工作流的任务、通道、邮箱、共享块、事件序号和预算 |
+| `Task` | 保存任务定义、父任务、状态、尝试次数、截止时间、消息游标和子进程信息 |
+| `Context` | 引用一组不可变数据块，每个视图都有自己的起点和长度 |
 
-每个工作流独享命名邮箱。每个收件箱限 8 条，整个工作流限 64 条待收消息，单条 JSON 消息限 32 KiB。运行时根据 Worker 会话确定发送者，检查双方的通道成员资格。默认按入队顺序交付。`recv.from` 选取指定成员最早的一条消息，其他成员的消息保持原有顺序。队列满时发送返回错误。单次接收超时可设为 0.05 至 600 秒，默认 2 秒，任务总预算也适用。终态释放收件箱。事件日志记录通道、双方、尝试次数和字节数，消息内容可能出现在任务结果和检查点中。
+[验证器](../src/validate.c)成批检查任务定义、唯一 ID、依赖、环、上下文布局和通道成员。子任务自动依赖父任务。同批任务全部通过检查后才发布 `spawn` 事件，失败则释放整批新注册的任务。
 
-`always` 模式的 `peer_exchange` 在没有匹配消息时保存步骤、已读消息和最近的工具结果。Worker 退出并回收 cgroup 后，任务进入 `WAITING_MESSAGE`。消息到达时任务重新排队，新的 Worker 重新通过准入，从原步骤继续。切换保留原尝试编号和任务超时预算。Linux CPU 时间与地址空间限额按物理进程设置。
+[调度器](../src/runtime.c)每轮处理超时、进程退出、消息和依赖，检查工作流预算，从能满足资源约束的就绪任务中选出一个。
 
-常驻模式将收发带来的邮箱变更和步骤游标、事件在同一 SQLite 事务中提交，提交成功后才回复 Worker。工具步骤完成后也要先存下结果才能进入下一步。恢复时从快照重建邮箱与游标，用绝对截止时间折算剩余预算。守护进程停机时间计入等待。测试覆盖消息已入队且 Worker 已退出、消息已确认但 Worker 仍运行两个崩溃点。旧快照缺少通信状态时中断的通信任务会失败。一次性 `agentos run` 没有持久化恢复。未提交的工具调用可能重跑，外部副作用仍需业务层幂等。
+| 当前状态 | 事件与下一状态 |
+| --- | --- |
+| `WAITING` | 依赖全部成功转 `READY`，有依赖失败或取消转 `SKIPPED` |
+| `READY` | 获得资源后转 `RUNNING` |
+| `RUNNING` | 成功转 `SUCCEEDED`。失败且有重试额度转 `READY`，额度用尽转 `FAILED` |
+| `WAITING_MESSAGE` | 接收方已让出工作槽，匹配的消息到达后转 `READY`。等待期间仍检查超时 |
+| `SUSPENDED` | 客户端暂停后保留原状态，恢复时顺延单任务时限。工作流总时限继续计时 |
+| `CANCELLED` | 客户端取消、工作流超出预算或收到中断后结束相关任务 |
 
-在 `fifo` 和 `aware` 下，按需模式 `--peer-wait on-demand` 先看 `recv.from`，未指定时尝试在双人通道推断唯一发送者。候选不唯一时保留阻塞接收。调度器复用派发时的资源准入判断，要求发送方处于 `READY`、当前无法准入，且扣除等待方的资源后可以准入。满足时才让出 Worker。等待期间每 25 毫秒复查，消息到达直接唤醒。让出后，调度器在当前工作流中优先选择可派发的发送方。存在逻辑循环时仍依靠超时和取消收敛。
+`SUCCEEDED`、`FAILED`、`SKIPPED` 和 `CANCELLED` 是终态。进入终态时释放上下文引用，清理以该任务为接收者的剩余消息。调度策略和让位条件见[调度说明](adaptive.md)。
 
-`adaptive` 还会沿发送方的未完成依赖、下一层收信等待继续找就绪任务，遇到未限定来源的接收则检查通道内其他成员。访问集合防止搜索陷入环。末步仅剩收信的挂起者，由调度器复用邮箱取信、来源过滤和期望值校验，再把收信结果和状态写入同一检查点。仍有工具或其他步骤时恢复独立 Worker。
+## 进程、资源与上下文
 
-守护进程在一个 SQLite 事务中写入工作流和可选的 `--request-id`，初始化运行时并创建执行协程。同步启动失败时回滚两条记录，提交失败时还会取消已创建的任务。提交后的 Worker 执行失败由状态机记录。幂等比较时，新旧记录都按实际等待策略统一默认值与别名。相同请求 ID、工作流和有效参数复用已有记录，参数冲突返回错误。
+[执行器](../src/worker.c)用 `fork` 启动子进程。父进程先设置资源组，再放行子进程。每个工作进程限制 CPU 时间和虚拟地址空间，禁止生成 core 文件。启用[委派资源组](../src/resources.c)后还要检查 cgroup v2 文件系统和控制器，设置 `cpu.max`、`memory.max`、`pids.max` 及可选的 `io.max`。父进程收集退出状态和资源事件并清理工作组。
 
-`tool` 并发读取标准输出与标准错误，合计上限 48 KiB。成功时只解析标准输出中的 UTF-8 JSON 对象，非零退出时优先报告标准错误尾部。普通沙箱命令保留合并输出。
+工作进程通过 Unix 套接字返回单个 JSON 结果。16 KiB 以内的结果直接发送，更大的结果写入封印的 `memfd`，通过 `SCM_RIGHTS` 发送文件描述符。接收方核验长度及封印，结果上限为 16 MiB。
 
-`cancel` 先持久化 `CANCELLING` 再取消运行协程，清理 Worker 后提交 `CANCELLED`。重启时会继续未完成的取消。`wait` 的客户端超时或断开不会取消后台执行。
+[上下文实现](../src/context.c)在工作流内按 SHA-256 摘要和长度复用数据块。超过 64 字节的内容可以用 zlib 压缩，只有体积缩小时才保留压缩结果。Linux 上用只读映射共享封印后的数据。子任务可以切片、替换或追加内容，最后一个引用释放时解除映射。`stored_payload_bytes` 只计算存储的载荷，进程栈、JSON 对象、解压缓冲和内核开销需另外计量。
 
-工具沙箱从显式指定的项目目录复制普通文件，过滤符号链接、`.git`、`.env` 及工作产物，输入快照最多 64 MiB 和 10,000 个文件或目录。bubblewrap 在独立的 Linux 命名空间内只读挂入快照和系统运行库，在临时文件系统中执行检索、受限命令与验证。系统不向沙箱继承宿主环境变量。工作流可设置 `pids_max` 和 `io_max`，后者要求系统已委派 `io` 控制器。正常使用工具沙箱要求 `cpu`、`memory`、`pids` 委派齐全。
+## 消息与工具
 
-## 并发准入与上下文
+[消息调度](../src/peer.c)在事件循环内移动游标。单纯收发消息无需新建进程，`tool` 和 `sandbox` 步骤才启动执行进程。每个工作流最多 16 个通道，每个通道含 2 到 16 个成员。每个任务允许 1 到 32 个步骤。
 
-守护进程对所有在线工作流执行全局 Worker、内存和模型并发准入，并允许提交时设定各工作流的并发上限。感知策略可优先选择传递依赖链更长的就绪节点，会在系统或委派 cgroup 的 PSI 高时减少新任务准入。FIFO 和感知策略使用相同的资源上限。工作流时间预算覆盖从提交到完成的时间。Token 预算按后端已报告用量扣减，达到额度后取消尚未开始的模型节点，已经发出的请求可继续产生费用。
+- 发送时检查接收者、成员关系和载荷大小。单条值序列化后至多 32 KiB，每个通道内每位接收者最多积压 8 条，整个工作流至多 64 条。
+- 接收时按通道、接收者及可选的 `from` 找到第一条匹配消息。未匹配的消息保留原顺序。`expect` 可校验发送者和值。
+- `from_tool` 只传递所列的工具结果字段。缺字段、邮箱满或接收超时都通过任务失败路径处理。
 
-[自适应调度器](../agentos/adaptive.py) 在共享的 `Capacity` 上协调多个选择 `adaptive` 的工作流。每次派发先筛选满足现有预算和资源约束的任务，再比较工作流的等待时间、消息交接和当前占用。内存高水位、硬限额、压力事件和 Worker 峰值决定并行上限。收紧时只限制后续派发，恢复时逐步增加名额。不同策略仍共享硬预算，旧策略不参与自适应排序。服务重启会重建队列和短期峰值统计。详见[算法、边界和复现实验](adaptive.md)。
+[沙箱](../src/sandbox.c)复制指定目录下的普通文件及目录，跳过符号链接、`.git` 和部分环境文件。副本上限为 10,000 个目录项、64 MiB 文件内容。执行外部命令时，bubblewrap 使用独立命名空间、精简环境、只读系统目录、临时目录和可写的 `/work` 副本。只给工具提供允许读取的工作目录，避免在其中放置凭据。配置不足时拒绝执行外部命令。
 
-PSI 使用系统与委派 cgroup 各自的 `some avg10` 读数，逐维取较高值。`some` 表示至少有一个任务在等待该资源的时间比例。CPU 或 I/O 越过阈值时，工具准入上限降至全局 Worker 数的一半，至少保留一个工具槽。内存越过阈值时，`aware` 等全局活动任务清空后再放行，`adaptive` 将新派发的并发上限收紧到 1。`fifo` 不按 PSI 降档。阈值通过 `--memory-pressure` 配置，默认 10%。[Linux PSI 文档](https://docs.kernel.org/accounting/psi.html)
+## 检查点与重启
 
-`context_indices` 从继承的上下文块中选择子集。`context_windows` 以选中后的块索引指定 UTF-8 字节范围，支持零起点的半开区间 `[start, end)`。非压缩块用只读 `mmap` 选取所需字节，压缩块先解压再截取。`context_summary` 可生成事实、证据和待确认事项，下游通过依赖读取摘要，也可按需保留原始块。
+[守护进程](../src/daemon.c)检查套接字对端 UID，锁定套接字和数据库路径。SQLite 使用 WAL，将工作流快照、消息队列和同一轮的事件放入一个事务。`request_id` 关联原始提交内容和生效的选项，允许调用方安全重发相同的提交请求。
 
-对于多个独立推理地址，守护进程使用块哈希前缀树估算每个空闲后端的匹配长度。模型请求保持共享文本在任务私有字段之前，帮助后端复用预填充。前缀估计记录于 `model_route`，实际缓存 token 数以推理端点返回的 `model_usage` 为准。TTFT 从发起请求到首个可见文本片段计时。TPOT 用首末可见片段间隔和后端报告的输出 token 数估算。
+恢复时，先按父子关系重建上下文，再恢复终态、结果、优先级、消息、游标、尝试次数和令牌用量。运行中使用单调时钟，保存时转换为带亚秒精度的实时时间戳，恢复时再换回单调时钟。普通运行中任务按恢复额度重新排队，已完成节点复用结果。消息任务从已提交的步骤继续。`watch --after N` 可从最后收到的事件序号之后接续读取。
+
+进程退出前若外部调用已经生效而事务尚未提交，恢复后该调用可能重复。带副作用的工具应使用自己的幂等键。事件文件可供离线查询，只有守护进程数据库用于恢复执行。

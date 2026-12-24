@@ -1,30 +1,54 @@
-# AgentOS 答辩提要
+# AgentOS C 版演示提纲
 
-一个 Worker 能否完成需要回执的双向协作？执行方如果占着唯一的 Worker 等待，已经就绪的审核方就无法启动。AgentOS 结合消息接收方、候选发送方和资源预算，判断让出当前 Worker 能否让发送方启动。需要时保存进度并回收进程，资源充足时保留原进程等待。
+演示从项目根目录开始。运行 `make -j2`，再用 `out=$(mktemp -d build/show.XXXXXX)` 创建证据目录。以下四步可以离线完成，无需密钥或沙箱权限。
 
-在原生 openEuler 上重放 115 条公开零售轨迹，单 Worker 的阻塞组交付 0 份，按需让出交付 115 份。双 Worker 下，相对每次让出，按需让出的成功 P95 从 403.2 ms 降至 284.9 ms。单 Worker 下两种让出策略都能完成，每次让出的 P95 更低。该实验衡量固定模型决策下的交付能力。[实测报告](retail-report.html) · [基线边界与复跑命令](baselines.md)
-
-## 现场演示
-
-| 顺序 | 操作 | 让评委观察 |
-| --- | --- | --- |
-| 1 | 执行下面的三人协作工作流 | 测试员的消息先到，组长指定先读评审员的回复。组长让出唯一的 Worker，随后按指定顺序收信。 |
-| 2 | 打开离线报告，切换 1 和 2 个 Worker | 比较交付、启动次数及切换耗时，再选一个任务编号核对逐题数据。 |
-| 3 | 用 `agentctl check` 检查原版和注入回归的 more-itertools | 原版 816 通过、1 跳过，带回归的副本出现 37 个失败和 3 个错误。可接着展示[模型修复流程](verification.md)。 |
-| 4 | 打开 [调度图](figures/scheduling.png) 与 [压力图](figures/psi.png) | 2 Worker 下关键路径优先降低了总耗时，4 Worker 下直接启动子进程仍然最快。高 PSI 限流压低了并发，也增加了尾延迟。 |
+## 1. 只给一个工作槽，三个人怎么协作
 
 ```bash
-agentos run examples/team_review.json --live --workers 1 --memory-mib 96 --policy fifo --peer-wait on-demand
+build/agentos run examples/team_review.json --workers 1 --memory-mib 96 \
+  --policy adaptive --events "$out/team.jsonl" > "$out/team.json"
+jq '.counts, .states.lead.result.received' "$out/team.json"
+jq -c 'select(.event=="peer_yield" or .event=="peer_recv") | {seq,event,id,sender}' "$out/team.jsonl"
 ```
 
-演示前用 `agentctl status` 确认 `sandbox_configured`，并用 `python3 -B scripts/prepare-repair-demo.py` 准备原版和回归副本。模型修复会向配置的服务发送公开源码片段和测试诊断。演示时展示最终补丁和复验摘要。
+测试员先发信，组长等评审员，运行时保留未匹配的信件并允许其他任务执行。组长依次读到 `reviewer` 和 `tester` 的消息。检查三个任务都成功，并结合事件序号说明执行顺序与接收顺序可以不同。
 
-如果评委问是否超过了已有框架，先说明各层的职责。两批双并发零售重放中，AgentOS 的吞吐高于接入的 AIOS 单工具队列，低于直接执行、LangGraph、AutoGen Core 和 CrewAI Flow。直接执行与这些框架也都能完成两阶段任务。上面的 0/115 来自 AgentOS 自身阻塞模式的双向回执实验。
+## 2. 哪个任务失败，谁负责修正
 
-## 性能结论
+```bash
+build/agentos run examples/unicode_repair.json --policy aware --events "$out/fix.jsonl" > "$out/fix.json"
+build/agentos pstree "$out/fix.jsonl"
+build/agentos inspect "$out/fix.jsonl" audit | jq '.worker_exits | map(.returncode)'
+jq '.states.verify.result.passed, .states["verify-repair"].result.passed' "$out/fix.json"
+jq -r '.states.integrate.result.patch' "$out/fix.json" | git apply --check
+```
 
-在同一份五节点仓库测试图上，2 Worker 下 AgentOS 感知模式相较 FIFO 提前完成关键节点，WSL2 提前 1.63 秒，openEuler 提前 1.45 秒。相较直接使用 asyncio 启动子进程，感知模式总耗时分别低 20.2% 和 9.7%。当并发上限增至 4 时，重排空间缩小，端到端耗时反映出快照、沙箱和独立 Worker 的运行成本。 [试验方法与数据](verification.md)
+`audit` 首次以 42 退出，重新执行后返回 0。`verify` 正常执行完毕，但报告候选方案没有通过用例。它创建修复任务，`verify-repair` 检查第二个方案。区分执行失败和业务检查不通过，有助于解释为什么最终 9 个节点都能成功。
 
-在 openEuler 高内存 PSI 下，准入机制把最大并发从 4 降至 1，任务从 READY 到完成的 P99 从 2.46 秒升至 7.63 秒，两组 OOM kill 均为 0。启动参数可以设置阈值。
+## 3. 一个进程崩溃后，其他任务怎样继续
 
-含缓存的 DeepSeek 请求命中 2,304 个输入 token，同组 TTFT 仍高于另外两次请求。展示时将命中数和时延分别说明。当前实测覆盖远端 API 缓存，槽位调度使用模拟推理端点验证。 [缓存和前缀路由说明](verification.md#上下文与缓存)
+```bash
+rc=0
+build/agentos run examples/failure_isolation.json --events "$out/fail.jsonl" > "$out/fail.json" || rc=$?
+test "$rc" -eq 1
+jq -e '.counts == {"SUCCEEDED":4,"FAILED":3,"SKIPPED":1}' "$out/fail.json"
+build/agentos ps "$out/fail.jsonl"
+```
+
+永久失败、墙钟超时和耗尽 CPU 预算各造成一次失败。依赖永久失败任务的节点被跳过。内存探针验证超额分配被拒绝，独立分支仍能完成。
+
+## 4. 如何证明上下文发生了共享
+
+```bash
+build/agentos context "$out/fix.jsonl"
+build/agentbench context
+build/agentbench context --no-compression
+```
+
+先比较 `logical_bytes_with_independent_copies` 与 `unique_logical_bytes` 观察共享，再用 `stored_payload_bytes` 看实际存储的载荷。两次基准都保留去重，只有压缩开关发生变化。不要把载荷减少的比例直接当成系统内存节省比例。
+
+## 进一步展示
+
+- 需要在线控制时，按[使用指南](user-guide.md)启动服务，执行 `agentctl watch`、`inspect` 和 `top --once`。重启恢复由[集成测试](../tests/integration.c)覆盖。
+- 需要展示公开数据时，按[基准说明](baselines.md)准备缓存。Telecom 检查 89 项断言。Retail 将整轮回放完成数和最终状态一致数分别列出。
+- 需要现场展示真实编译、模型提案和隔离验证时，先检查[环境条件](verification.md)。离线 Unicode 用例采用固定候选方案，不能用来推断外部模型能力。
