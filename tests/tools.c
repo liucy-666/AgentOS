@@ -34,6 +34,7 @@ static void protocol(void) {
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <signal.h>
 #include <fcntl.h>
 
@@ -66,13 +67,19 @@ static void escalation(void) {
     Run r={.pending=ARR(),.started=now()};
     Task t={.id="test",.state=RUNNING,.pid=pid,.fd=-1};
     Error e={0};
+    int status=0;
+    assert(control(&r,&t,"pause",0,e) && !t.frozen && t.state==SUSPENDED);
+    assert(waitpid(pid,&status,WUNTRACED)==pid && WIFSTOPPED(status) && WSTOPSIG(status)==SIGSTOP);
+    assert(control(&r,&t,"resume",0,e) && t.state==RUNNING);
+    assert(waitpid(pid,&status,WCONTINUED)==pid && WIFCONTINUED(status));
+    int before=len(r.pending);
     double start=now();
     assert(control(&r,&t,"kill",0,e) && t.terminate_at && t.state==RUNNING);
     while (t.pid && now()-start<2) { work_poll(&r,&t); delay_ms(2); }
     assert(!t.pid && now()-start>=.29 && t.state==CANCELLED);
-    assert(number(at(r.pending,1),"returncode",0)==-9);
+    assert(number(at(r.pending,before+1),"returncode",0)==-9);
     drop(r.pending);
-    puts("PASS nonblocking TERM grace period and forced escalation");
+    puts("PASS STOP/CONT fallback, nonblocking TERM grace period and forced escalation");
 }
 static void pipes(void) {
     alarm(15);

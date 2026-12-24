@@ -39,9 +39,11 @@ bash scripts/with-cgroup.sh bash scripts/check-cgroup.sh
 
 第一条命令在缓存缺失时联网下载固定 JSON，核对对象 ID 后回放 50 条 Telecom 轨迹和两轮各 115 条 Retail 轨迹。详见[各项指标和参考计数](baselines.md)。
 
-第二条命令需要 systemd 临时 scope 权限和 cgroup v2 的 CPU、内存、进程数控制器。它检查 25% CPU 配额、64 MiB 内存上限及其 90% 软限额、节流记录、进程退出码和子组清理。[恢复测试](../scripts/check-recovery.sh)在新建的委派目录中启动私有服务，检查冻结与解冻，强制中断后使用同一数据库重启，验证原子组消失、无关子组保留，并检查暂停任务能通过 `SIGTERM` 结束。`doctor` 的 `sandbox_configured` 仅表示依赖与委派检查通过。是否允许实际创建命名空间，还需要运行隔离命令确认。
+第二条命令需要 systemd 临时 scope 权限和 cgroup v2 的 CPU、内存、进程数控制器。它检查 25% CPU 配额、64 MiB 内存上限及其 90% 软限额、节流记录、进程退出码和子组清理。[恢复测试](../scripts/check-recovery.sh)在新建的委派目录中启动私有服务，通过 `cgroup.events` 确认冻结和解冻。测试会额外启动一个休眠进程并将其放入受管子组，确保强制中断服务后仍有进程存活。使用同一数据库重启，检查旧进程被终止、原来的子组消失、无关子组保留，以及暂停任务能通过 `SIGTERM` 结束。`doctor` 的 `sandbox_configured` 仅表示依赖与委派检查通过。是否允许实际创建命名空间，还需要运行隔离命令确认。
 
 ## 可追溯的验证记录
+
+[提交 6629ca3 的 Linux 验收](https://github.com/liucy-666/AgentOS/actions/runs/51540289365)另外验证了 C 客户端库、事件续读、等待超时、诊断与命令行输出。
 
 [提交 a0602ae 的 Linux 验收](https://github.com/liucy-666/AgentOS/actions/runs/51539537986)通过了双管道、退出宽限期和实际委派恢复测试。运行器拒绝 bubblewrap 配置回环接口，真实隔离工具测试跳过。
 

@@ -6,7 +6,9 @@ root=$(realpath "${1:?delegation required}")
 tmp=$(mktemp -d)
 pid=
 other=
+survivor=
 finish() {
+  if [[ -n "$survivor" ]]; then kill -KILL "$survivor" 2>/dev/null || true; wait "$survivor" || true; fi
   if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" || true; fi
   if [[ -n "$other" && -d "$other" ]]; then rmdir "$other"; fi
   rm -f "$tmp"/{db,db.lock,db-wal,db-shm,control,control.lock,input,log}
@@ -39,6 +41,14 @@ wait_worker() {
   done
   return 1
 }
+wait_frozen() {
+  local group=$1 target=$2 tries
+  for ((tries=0; tries<100; tries++)); do
+    if grep -qx "frozen $target" "$group/cgroup.events"; then return; fi
+    sleep .01
+  done
+  return 1
+}
 start
 printf '%s\n' '{"tasks":[{"id":"work","op":"sleep","args":{"seconds":30},"timeout":60,"retries":1}]}' > "$tmp/input"
 id=$(ctl submit "$tmp/input" --id-only)
@@ -47,17 +57,31 @@ old=$(wait_worker)
 # Even a sibling matching the same workflow prefix must never be scanned away.
 other="$root/agentos-$id-0000000000000000"
 mkdir "$other"
+# The worker itself has PDEATHSIG. Give the test-owned group a process that
+# survives daemon death so a plain rmdir cannot pass the recovery test.
+sleep 60 &
+survivor=$!
+printf '%s\n' "$survivor" > "$old/cgroup.procs"
+grep -qx "$survivor" "$old/cgroup.procs"
 ctl pause "$id" work >/dev/null
 [[ $(<"$old/cgroup.freeze") == 1 ]]
+wait_frozen "$old" 1
 ctl resume "$id" work >/dev/null
 [[ $(<"$old/cgroup.freeze") == 0 ]]
+wait_frozen "$old" 0
 kill -KILL "$pid"
 wait "$pid" || [[ $? == 137 ]]
 pid=
 [[ -d "$old" ]]
+kill -0 "$survivor"
+grep -qx "$survivor" "$old/cgroup.procs"
 start
 new=$(wait_worker)
 [[ "$new" != "$old" && ! -d "$old" && -d "$other" ]]
+rc=0
+wait "$survivor" || rc=$?
+survivor=
+[[ $rc == 137 ]]
 ctl pause "$id" work >/dev/null
 ctl kill "$id" work | jq -e '.state=="CANCELLED"'
 ctl watch "$id" | jq -es --arg path "$old" '
@@ -65,4 +89,4 @@ ctl watch "$id" | jq -es --arg path "$old" '
   any(.[]; .event=="recovered") and any(.[]; .event=="cancel_requested") and
   any(.[]; .event=="worker_exit" and .returncode==-15)'
 [[ ! -d "$new" && -d "$other" ]]
-echo "PASS freeze/thaw, crash cleanup, sibling preservation and graceful kill"
+echo "PASS confirmed freeze/thaw, live process cleanup after crash, sibling preservation and graceful kill"
