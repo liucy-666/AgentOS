@@ -161,7 +161,7 @@ bool register_tasks(Run *r,Task *parent,J *batch,Context *base,char *e) {
               "deps",copy(get(t->spec,"deps")),"state",S("WAITING"),"resource",S(str(t->spec,"resource")),
               "context_indices",copy(get(t->spec,"context_indices")),"context_blocks",N(t->ctx.count),
               "budget",D("memory_mib",N(number(t->spec,"memory_mib",96)),
-              "cpu_seconds",N(number(t->spec,"cpu_seconds",2)),"retries",N(number(t->spec,"retries",0)),
+              "cpu_percent",N(number(t->spec,"cpu_percent",100)),"cpu_seconds",N(number(t->spec,"cpu_seconds",2)),"retries",N(number(t->spec,"retries",0)),
               "timeout",N(number(t->spec,"timeout",5)))));
     }
     J *stats=context_stats(r);

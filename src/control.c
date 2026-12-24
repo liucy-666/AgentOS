@@ -7,7 +7,7 @@
 
 char *default_path(const char *name) {
     const char *runtime=getenv("XDG_RUNTIME_DIR"), *state=getenv("XDG_STATE_HOME"), *home=getenv("HOME");
-    if (EQ(name,"agentos.sock") && runtime && *runtime) return format("%s/agentos/%s",runtime,name);
+    if (EQ(name,"control.sock") && runtime && *runtime) return format("%s/agentos/%s",runtime,name);
     if (state && *state) return format("%s/agentos/%s",state,name);
     return format("%s/.local/state/agentos/%s",home?home:"",name);
 }
@@ -60,7 +60,7 @@ static J *checks(const char *path) {
 }
 int client_cli(int argc,char **argv) {
     signal(SIGPIPE,SIG_IGN);
-    char *def=default_path("agentos.sock");
+    char *def=default_path("control.sock");
     const char *path=def,*manifest=NULL;
     int i=1,rc=2;
     if (i+1<argc && EQ(argv[i],"--socket")) { path=argv[i+1]; i+=2; }

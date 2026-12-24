@@ -378,7 +378,7 @@ int daemon_cli(int argc,char **argv) {
     umask(0077);
     Service svc={0}; Service *s=&svc;
     int rc=2,listener=-1,lock1=-1,lock2=-1;
-    char *sock=default_path("agentos.sock"), *db=default_path("checkpoints-c.sqlite3");
+    char *sock=default_path("control.sock"), *db=default_path("checkpoints-c.sqlite3");
     char group[PATH_MAX];
     const char *root=getenv("AGENTOS_CGROUP_ROOT");
     J *o=D("policy",S("aware"),"durable",B(true));

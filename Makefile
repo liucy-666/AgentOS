@@ -23,8 +23,11 @@ build/text-review: examples/text_review.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
 build/test-runtime: tests/runtime.c $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
-test: all build/test-runtime
+build/test-integration: tests/integration.c $(COMMON)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test: all build/test-runtime build/test-integration
 	build/test-runtime
+	build/test-integration
 	printf 'Straße\nTest\nSTRASSE\n' | build/text-review - | grep -F '[[1,3]]'
 bench: all
 	build/agentos run examples/team_review.json --workers 1 --policy adaptive
