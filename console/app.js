@@ -24,7 +24,7 @@ function icon(name) {
     return '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[name]+'"/></svg>';
 }
 document.querySelectorAll("[data-icon]").forEach(el=>el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
-const labels = new Map(Object.entries({lead:"组长",reviewer:"评审",check:"校验",fetch:"取数",coder:"开发",tester:"测试",audit:"审计",
+const labels = new Map(Object.entries({lead:"组长","batch-1":"后台 1","batch-2":"后台 2","batch-3":"后台 3",reviewer:"评审",check:"校验",fetch:"取数",coder:"开发",tester:"测试",audit:"审计",
     analyze:"分析",planner:"规划",index:"索引",propose:"提案",verify:"验证",repair:"修复","verify-repair":"二次验证",integrate:"集成"}));
 const stateNames = new Map(Object.entries({READY:"就绪",WAITING:"等依赖",WAITING_MESSAGE:"等消息",RUNNING:"执行中",
     SUSPENDED:"已暂停",SUCCEEDED:"已完成",FAILED:"失败",SKIPPED:"已跳过",CANCELLED:"已取消"}));
@@ -43,16 +43,60 @@ const perPage=14, maxSize=32*1024*1024;
 function notice(text="") { $("notice").textContent=text; $("notice").hidden=!text; }
 function cut(text,len=18) { return text.length>len?text.slice(0,len-1)+"…":text; }
 function shortTask(id) { return esc(cut(String(name(id)),16)); }
+// Both lanes are actual full runs. Keep this separate from the seekable
+// current view and hide it for imported logs, even if task ids coincide.
+const samples=demos.flatMap((d,i)=>{
+    if (d.source!=="priority_review.json") return [];
+    const s=new Trace.Stream();
+    d.events.forEach(e=>s.push(e));
+    const run=Trace.replay(s.rows), handoff=run.handoffs.find(h=>h.grant);
+    if (!handoff) return [];
+    return [{i,h:handoff,reply:run.tasks.get(handoff.waiter).replyMs,on:s.rows[0].priority_inheritance,grants:s.rows.filter(e=>e.event==="dispatch")}];
+});
+function buildComparison() {
+    $("schedules").innerHTML=samples.map(({i,h,on,grants,reply})=>{
+        const mode=on?"开启继承":"关闭继承";
+        const steps=grants.map(e=>{
+            const role=e.seq===h.grant.seq?"target":e.seq>h.seq && e.seq<h.grant.seq?"intervening":"";
+            const caption=name(e.id)+(e.id===h.waiter && e.seq>h.seq?"续跑":"");
+            return '<button class="grant '+role+'" data-jump="'+e.seq+'" aria-label="'+esc(mode+" · "+caption+" · 事件 "+e.seq)+
+                '" title="'+esc(caption+" · #"+e.seq)+'">'+esc(caption)+'</button>';
+        }).join(icon("arrow"));
+        return '<div class="schedule" data-sample="'+i+'"><button class="variant" data-jump="'+h.grant.seq+'">'+
+            '<i></i>'+mode+'</button><div class="grants">'+steps+'</div><span class="gap">取数前插入 <b>'+h.gap+'</b> 次调度</span>'+
+            '<span class="gap">组长等回信 <b>'+ms(reply)+'</b> ms</span></div>';
+    }).join("");
+    $("schedules").onclick=e=>{
+        const button=e.target.closest("[data-jump]");
+        if (!button) return;
+        const index=Number(button.closest("[data-sample]").dataset.sample), seq=Number(button.dataset.jump);
+        if (String(index)!==$("demo").value) example(index);
+        stop(); go(seq-1,rows[seq-1].id);
+    };
+}
+function comparison() {
+    if ($("comparison").hidden) return;
+    for (const lane of $("schedules").children) {
+        const current=lane.dataset.sample===$("demo").value;
+        lane.classList.toggle("current",current);
+        lane.querySelector(".variant").setAttribute("aria-pressed",String(current));
+        for (const el of lane.querySelectorAll(".grant")) {
+            el.classList.toggle("here",current && Number(el.dataset.jump)===pos+1);
+        }
+    }
+}
 function setSource(s,t,info,demo=false) {
     stop(); notice(); stream=s; rows=s.rows; title=t; fileInfo=info; isDemo=demo;
     $("filter").value="all"; page=0; chosen=""; userChoice=false;
     if (!demo) $("demo").value="";
+    $("comparison").hidden=!demo || !samples.some(d=>String(d.i)===$("demo").value);
     $("graph").scrollLeft=0;
     rebuild();
 }
 function rebuild() {
     full=Trace.replay(rows);
-    keyRows=rows.filter(e=>e.event==="peer_yield" || e.event==="recovered" ||
+    const handoffGrants=new Set(full.handoffs.filter(h=>h.grant && (h.gap || h.grant.without_inheritance)).map(h=>h.grant.seq));
+    keyRows=rows.filter(e=>handoffGrants.has(e.seq) || e.event==="peer_yield" || e.event==="recovered" ||
         (e.event==="state" && e.state==="FAILED") || (e.event==="dispatch" && e.attempt>1));
     if (!keyRows.length) keyRows=rows.filter(e=>e.event==="peer_wait_start");
     if (!keyRows.length) keyRows=rows.filter(e=>e.event==="dispatch");
@@ -65,6 +109,7 @@ function example(index) {
     d.events.forEach(e=>s.push(e));
     stopFollowing();
     $("demo").value=String(index);
+    $("axis").value=d.source==="priority_review.json"?"event":"time";
     setSource(s,d.title,(d.platform==="win32"?"Windows":"Linux")+" · "+d.source,true);
 }
 function keyAt() { return keyRows.findLast(e=>e.seq<=pos+1); }
@@ -93,6 +138,7 @@ function metrics() {
     $("status").className="badge "+(view.done?(view.failed?"bad":"ok"):"active");
     $("status").textContent=view.done?(view.failed?"存在失败":"已完成"):(live?"运行中":"回放中");
     $("meta").innerHTML=[first.policy||"—",policies.get(first.peer_wait)||first.peer_wait||"—",
+        first.policy==="adaptive" && typeof first.priority_inheritance==="boolean"?(first.priority_inheritance?"优先级继承已开":"优先级继承已关"):"",
         (first.workers??"—")+" 个工作槽",(first.memory_mib??"—")+" MiB 预算",
         view.segment?"第 "+(view.segment+1)+" 个计时段":""].filter(Boolean).map(v=>"<span>"+esc(v)+"</span>").join("");
     $("source").textContent=live?"跟随中":isDemo?"示例回放":"本地日志";
@@ -123,7 +169,11 @@ function topology() {
     if (view.all.length>80) {
         box.innerHTML='<div class="empty">任务超过 80 个，请使用下方时间线和事件筛选查看各任务。</div>';return;
     }
-    const {columns,edges}=Trace.graph(view);
+    const graph=Trace.graph(view), edges=graph.edges;
+    const linked=new Set(edges.flatMap(e=>[e.from,e.to]));
+    const detached=view.all.filter(t=>!linked.has(t.id));
+    const separate=linked.size>1 && detached.length>=2;
+    const columns=separate?graph.columns.map(list=>list.filter(t=>linked.has(t.id))).filter(list=>list.length):graph.columns;
     const n=columns.length,levels=Math.max(...columns.map(c=>c.length));
     const vertical=box.clientWidth<620 && levels===1 && n<=4;
     const w=vertical?box.clientWidth:Math.max(box.clientWidth, n*180+12), h=vertical?Math.max(220,n*100+12):222+(levels-1)*112;
@@ -183,8 +233,10 @@ function topology() {
             label((a.x+b.x)/2,24,"让出工作槽  #"+key.seq,"lift");
         }
     }
+    const independent=separate?'<div class="independent"><span>独立任务</span>'+detached.map(t=>
+        '<button data-node="'+esc(t.id)+'" class="'+(chosen===t.id?"selected":"")+'">'+shortTask(t.id)+nodeStatus(t)+'</button>').join("")+'</div>':"";
     box.innerHTML='<div class="canvas" style="width:'+w+'px;height:'+h+'px"><svg class="wires" width="'+w+'" height="'+h+'" aria-hidden="true"><defs>'+
-        markers+'</defs>'+wires.join("")+'</svg>'+parts.join("")+'</div>';
+        markers+'</defs>'+wires.join("")+'</svg>'+parts.join("")+'</div>'+independent;
 }
 function timeline() {
     const byTime=$("axis").value==="time" && rows.at(-1).time>0;
@@ -221,7 +273,10 @@ function explain(e) {
         case "wait_begin": case "wait_change": return why(e.reason)+(e.blocked_by?" · "+name(e.blocked_by):"");
         case "wait_end": return why(e.reason)+"结束 · "+ms(e.waited_ms||0)+" ms";
         case "peer_wait_start": return "等待"+(e.sender?name(e.sender):"通道")+"回复";
-        case "dispatch": return "分配工作槽 · 预留 "+(e.reserved_mib??"—")+" MiB";
+        case "priority": return "调整基础优先级为 "+e.priority;
+        case "dispatch": return e.inheritance_path?.length?"继承优先级 "+e.base_priority+" → "+e.effective_priority+
+            (e.without_inheritance?" · 原候选 "+name(e.without_inheritance):""):e.oldest_ready?"优先调度等待最久的就绪任务":
+            "分配工作槽 · 预留 "+(e.reserved_mib??"—")+" MiB";
         case "slot_release": return "释放工作槽 · 仍占用 "+e.active_after+" 个";
         case "admission": return why(e.reason)+" · 上限 "+e.limit;
         case "worker_start": return "启动进程 "+e.pid;
@@ -235,10 +290,23 @@ function explain(e) {
     }
 }
 function decision() {
-    const k=keyAt(), current=rows[pos];
+    const current=rows[pos], k=current.event==="dispatch" && current.inheritance_path?.length?current:keyAt();
     $("keyIndex").textContent=k?"事件 #"+k.seq:"当前事件";
     let headline="执行进度", text=explain(current), extra="", tone="active";
-    if (k?.event==="peer_yield") {
+    const isDispatch=k?.event==="dispatch";
+    const handoff=isDispatch && view.handoffs.find(h=>h.grant?.seq===k.seq);
+    if (isDispatch && k.inheritance_path?.length) {
+        headline="沿等待关系继承优先级"; tone="ok";
+        text=name(k.id)+"的优先级在这次调度中从 "+k.base_priority+" 提升到 "+k.effective_priority+"。"+
+            (k.without_inheritance?"按同一时刻的基础优先级排序，原本会选"+name(k.without_inheritance)+"。":"");
+        extra='<div class="path inherited">'+k.inheritance_path.map(t=>'<b>'+esc(name(t))+'</b>').join(icon("arrow"))+'</div>';
+        extra+='<div class="compare"><span>基础优先级 <b>'+k.base_priority+'</b></span><span>有效优先级 <b>'+k.effective_priority+'</b></span></div>';
+    } else if (handoff) {
+        headline=handoff.gap?"让位后仍需排队":"让位后立即调度";
+        text=name(handoff.waiter)+"在事件 #"+handoff.seq+" 释放工作槽。"+name(handoff.target)+"在 #"+k.seq+
+            " 获得工作槽，期间其他任务获得了 "+handoff.gap+" 次调度。";
+        tone=handoff.gap?"pending":"ok";
+    } else if (k?.event==="peer_yield") {
         headline=k.target?"沿依赖链让位":"等待时释放工作槽";
         tone="pending";
         text=k.target?name(k.id)+"等待"+name(k.sender)+"回复。"+why(k.reason)+"，让位后，"+name(k.target)+"任务可以运行。":
@@ -264,20 +332,22 @@ function inspect() {
     const t=view.tasks.get(chosen);
     if (!t) {$("detail").innerHTML='<div class="empty">选择任务查看详情</div>';return;}
     const pair=(label,v)=>'<dt>'+label+'</dt><dd>'+esc(v)+'</dd>';
+    const last=t.runs.at(-1);
     const runs=t.runs.map(x=>'<button data-pos="'+(x.seq-1)+'" title="第 '+x.attempt+' 次尝试">#'+x.seq+'</button>').join(" ");
     const elapsed=t.wait+(t.reason?Math.max(0,rows[pos].time-(t.spans.at(-1)?.time||0)):0);
     $("detail").innerHTML='<h3>任务详情</h3>'+taskInfo(t,view.all.indexOf(t),true)+'<dl>'+
         pair("任务标识",t.id)+pair("操作",t.op)+pair("尝试 / 调度",t.attempt+" / "+t.count)+
         '<dt>调度序号</dt><dd>'+(runs||"—")+'</dd>'+pair("已等待",ms(elapsed)+" ms")+
         (t.reason?pair("等待原因",why(t.reason)+(t.blocker?" · "+t.blocker:"")):"")+
-        pair("前置依赖",t.deps.join("、")||"无")+pair(t.pid?"进程 PID":"最近 PID",t.lastPid??"—")+
+        (last?.base!=null?pair("上次调度 · 基础 / 有效",last.base+" / "+last.effective):"")+
+        (t.priority!=null?pair("基础优先级",t.priority):"")+pair("前置依赖",t.deps.join("、")||"无")+pair(t.pid?"进程 PID":"最近 PID",t.lastPid??"—")+
         (t.exit!=null?pair("退出码",t.exit):"")+(t.cgroup?pair("cgroup","已采集"):"")+
         (t.limit?pair("地址空间上限",t.limit+" MiB"):"")+(t.request?pair("模型调度 ID",t.request):"")+'</dl>';
 }
 function matches(e) {
     switch ($("filter").value) {
         case "selected":return e.id===chosen;
-        case "decisions":return /^(admission|dispatch|wait_|slot_release|peer_yield)/.test(e.event);
+        case "decisions":return /^(admission|priority|dispatch|wait_|slot_release|peer_yield)/.test(e.event);
         case "mail":return /^peer_/.test(e.event);
         case "worker":return /^(worker_|model_)/.test(e.event);
         case "error":return e.state==="FAILED" || e.attempt>1 || (e.event==="worker_exit" && e.returncode!==0) ||
@@ -308,7 +378,7 @@ function draw() {
         userChoice=false;
         chosen=rows[pos].id||keyAt()?.id||view.all[0]?.id;
     }
-    metrics(); topology(); timeline(); decision(); inspect(); records(); updateButtons();
+    metrics(); comparison(); topology(); timeline(); decision(); inspect(); records(); updateButtons();
 }
 function stopFollowing() {
     live=false; sourceVersion++;
@@ -411,5 +481,6 @@ document.addEventListener("click",e=>{
     }
 });
 window.addEventListener("resize",()=>{if (rows.length) topology();});
-example(0);
+buildComparison();
+example(samples.find(d=>d.on)?.i??0);
 })();

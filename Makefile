@@ -38,9 +38,10 @@ build/test-traces: tests/traces.c $(TRACES) $(RUNTIME)
 	$(CC) $(CPPFLAGS) -Ibenchmarks $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
 console:
 	node scripts/pack-console.cjs
-test-console:
+test-console: console
 	node --check console/app.js
 	node tests/console.cjs
+	node tests/console-view.cjs
 test: all build/test-runtime build/test-priority build/test-traces build/test-integration build/test-tools
 	build/test-runtime
 	build/test-priority
@@ -58,6 +59,8 @@ bench: all
 	build/agentbench context --no-compression
 	build/agentbench peer --workers 1 --memory-mib 96 --repeat 4
 	build/agentbench pressure
+	build/agentbench priority --priority-inheritance off
+	build/agentbench priority --priority-inheritance on
 	build/agentbench repair > build/summary.jsonl
 	build/agentreport csv build/summary.jsonl
 	build/agentreport html build/summary.jsonl > build/summary.html

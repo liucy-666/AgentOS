@@ -39,6 +39,10 @@
         </div>
     </section>
     <section class="metrics panel" id="metrics" aria-label="运行指标"></section>
+    <section class="panel race" id="comparison" aria-labelledby="compareTitle" hidden>
+        <div class="raceHead"><h2 id="compareTitle">单槽调度对照</h2><span>两次完整回放 · 点击任务定位到该次调度</span></div>
+        <div id="schedules"></div>
+    </section>
     <div class="workspace">
         <div class="center">
             <section class="panel topology">
@@ -93,6 +97,7 @@
 <dialog id="guide">
     <form method="dialog"><button class="plain" aria-label="关闭" data-icon="close"></button></form>
     <h2>查看运行时事件</h2>
+    <p>「单槽评审」两次运行使用同一组任务。对照两行中从组长让位到取数开始之间的调度次数。点击取数，右侧可查看这次调度的优先级和依赖路径。</p>
     <p>选择场景后，先点「定位决策」，再逐条播放。比较单槽、双槽和阻塞策略时，留意取数任务何时获得工作槽。播放速度按事件条数计算，时间线保留记录中的实际耗时。</p>
     <h3>本地运行</h3>
     <p>在 Linux 仓库根目录编译后，选用新的日志路径。导入完成的日志，或在运行过程中选择「实时跟随」。</p>

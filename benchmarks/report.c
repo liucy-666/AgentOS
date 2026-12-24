@@ -7,7 +7,7 @@ static const char *columns[]={"suite","policy","peer_wait","slots","memory_mib",
     "logical_bytes","stored_bytes","cache_hit_ratio","compression","trial",
     "within_1s","within_2s","within_4s","within_5s","priority_inheritance",
     "targeted_yields","matched_handoffs","immediate_handoffs","intervening_dispatches",
-    "inherited_dispatches","changed_picks",NULL};
+    "inherited_dispatches","changed_picks","timed_replies","lead_wait_p50_ms","lead_wait_p95_ms",NULL};
 static void cell(const char *s,bool html,bool header) {
     if (!html) { fputs(s,stdout); return; }
     const char *tag=header?"th":"td";

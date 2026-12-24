@@ -91,3 +91,40 @@ dialog::backdrop{background:#0e25325c}dialog form{float:right}dialog p{margin:10
 @media(max-width:920px){.shell{width:94%}.workspace{display:flex;flex-direction:column}.center{width:100%}.inspector{display:grid;grid-template-columns:1fr 1fr}.inspector .panelHead{grid-column:1/-1}#decision{border-right:1px solid var(--stroke)}.timeline .legend{order:0;width:auto}.cell .tile,.source{display:none}.cell{justify-content:center}.cell b{font-size:22px}.brand span{display:none}.heading{flex-wrap:wrap}}
 @media(max-width:620px){.shell{width:95%}.bar{padding:10px 0;gap:8px;flex-wrap:wrap}.bar .ico{width:14px}.brand{font-size:18px;gap:5px}.brand svg{width:24px;height:24px}.heading{margin:15px 2px;gap:11px}h1{font-size:22px}.actions{gap:6px}.actions button,.actions select{padding:0 8px;font-size:12px;min-height:32px}.actions button{gap:4px}.bar #help{padding:1px}.heading label{display:none}.metrics{padding:11px 2px}.cell{padding:0 3px;text-align:center}.cell b{font-size:17px}.cell small{font-size:11px;margin-left:2px}.cell span{font-size:11px}.panelHead,.timeline .panelHead{padding:12px 13px}.meta{gap:4px 7px}.meta span+span:before{margin-right:6px}.capacity{padding:10px 14px;gap:9px}.capacity em{margin-left:0}.inspector{display:block}.inspector #decision{border-right:none}.legend{font-size:11px}.timeline .legend{width:100%;order:3}.lane,.tickrow{grid-template-columns:72px 1fr}#lanes{margin:0 12px 9px}.rowname{max-width:69px;font-size:11px}.transport{padding:10px;gap:3px}.transport .plain{padding:3px}#counter{font-size:11px}.transport select{padding-left:3px;font-size:11px}.ticks{font-size:10px}td,th{padding:8px 10px}table{min-width:700px}#pages{padding:10px}}
 @media(max-width:620px){.vertex{padding:8px 12px}.taskSub{margin-top:6px}.topology .panelHead{gap:4px}.topology .legend{gap:7px}.timeline .legend{gap:10px}.capacity span{gap:4px}.capacity{padding:9px}}
+
+/* Full-run comparison stays available while scrubbing either sample. */
+.race{margin-top:16px;padding:14px 20px 15px}
+.raceHead,.schedule,.grants{display:flex;align-items:center}
+.raceHead{gap:12px;margin-bottom:9px;flex-wrap:wrap}
+.raceHead span,.gap{font-size:12px;color:var(--muted)}
+.schedule{border:1px solid transparent;border-radius:10px;gap:15px;padding:6px 11px}
+.schedule+.schedule{margin-top:3px}
+.schedule.current{background:#f0faf7;border-color:#c2e7df}
+.variant{font-size:13px;padding:0 5px;min-height:29px;border-color:transparent;background:transparent;color:var(--sub)}
+.variant i{display:inline-block;width:12px;height:12px;border-radius:50%;border:1px solid #a7b5c5;background:white}
+.current .variant{color:#086b5b;font-weight:650}
+.current .variant i{border:3px solid var(--teal)}
+.grants{flex:1;justify-content:center;gap:clamp(3px,.55vw,9px)}
+.grants .ico{width:13px;color:#92a2b1}
+.grant{min-width:0;flex:1;max-width:110px;color:var(--sub);font-size:12px;min-height:29px;padding:0 3px;background:#f7f9fc;border-radius:6px}
+.grant.target{color:#056754;font-weight:650;background:#cdf2e7;border-color:#9cdcc9}
+.grant.intervening{background:#fff3df;color:#8f5117;border-color:#f4dbab}
+.grant:hover,.grant.here{box-shadow:0 0 0 2px var(--teal);border-color:white}
+.gap{white-space:nowrap}.gap b{font:700 17px var(--mono);color:var(--ink)}
+.current .gap b{color:var(--teal)}
+.inherited b{color:#235476;background:#edf4fc}
+.inherited{max-height:138px;overflow:auto}
+@media(max-width:1160px){
+    .schedule{flex-wrap:wrap;gap:5px;justify-content:space-between}
+    .grants{flex-basis:100%;order:3}.grant{max-width:none}
+}
+@media(max-width:620px){
+    .race{padding:12px 10px}.raceHead{gap:2px;align-items:start;flex-direction:column}
+    .schedule{padding:5px 6px}.grants{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+    .grants .ico{display:none}.variant{padding:0}
+}
+@media(max-width:480px){
+    .race .variant{width:100%;justify-content:flex-start}.gap{font-size:11px}.gap b{font-size:15px}
+}
+.independent{display:flex;align-items:center;justify-content:center;gap:9px;flex-wrap:wrap;padding:12px;color:var(--muted);font-size:12px;border-top:1px dashed var(--stroke)}
+.independent button{min-height:31px;font-size:12px;padding:0 10px}.independent button.selected{border-color:var(--teal);background:#f1fbf8}

@@ -3,10 +3,10 @@
 const Trace = (() => {
     const limit = 100000;
     const strings = ("event workflow_id id state previous op parent policy peer_wait reason sender recipient " +
-        "channel blocked_by target model_request_id resource").split(" ");
+        "channel blocked_by target model_request_id resource without_inheritance").split(" ");
     const numbers = ("schema segment seq elapsed_ms attempt dispatch_seq local_active local_reserved_mib workers memory_mib model_slots pid active_after " +
         "busy_before busy_after reserved_mib reserved_before_mib reserved_after_mib model_slots_used limit " +
-        "returncode waited_ms bytes workflow_tokens").split(" ");
+        "returncode waited_ms bytes workflow_tokens priority base_priority effective_priority").split(" ");
 
     // Copy an allowlist only. A state event can also contain an entire task result.
     function clean(e) {
@@ -15,7 +15,8 @@ const Trace = (() => {
         const row = {};
         for (const k of strings) if (typeof e[k] === "string") row[k] = e[k].slice(0, 256);
         for (const k of numbers) if (Number.isFinite(e[k])) row[k] = e[k];
-        for (const k of ["deps","path"]) {
+        for (const k of ["priority_inheritance","oldest_ready"]) if (typeof e[k]==="boolean") row[k]=e[k];
+        for (const k of ["deps","path","inheritance_path"]) {
             if (Array.isArray(e[k])) row[k] = e[k].filter(v=>typeof v==="string").slice(0,1024).map(v=>v.slice(0,256));
         }
         if (e.event==="spawn" && !row.id) throw Error("任务注册事件缺少标识");
@@ -71,6 +72,7 @@ const Trace = (() => {
     // several real dispatches may have exactly the same millisecond timestamp.
     function replay(rows, end=rows.length-1) {
         const tasks=new Map(), links=new Map(), decisions=[];
+        const handoffs=[], pending=new Map();
         let dispatches=0, sent=0, received=0, busy=0, reserved=0, retries=0, models=0, cap=rows[0]?.workers;
         let segment=0, done=false;
         function transition(t, state, event, index) {
@@ -84,13 +86,13 @@ const Trace = (() => {
         for (let i=0;i<=end;i++) {
             const e=rows[i];
             if (segment!==(e.segment||0)) {
-                segment=e.segment||0; busy=reserved=models=0;
+                segment=e.segment||0; busy=reserved=models=0; pending.clear();
                 for (const t of tasks.values()) t.pid=null;
             }
             if (e.event==="complete") done=true;
             if (e.event==="admission") cap=e.limit;
             if (e.event==="spawn") {
-                tasks.set(e.id,{id:e.id,op:e.op,deps:e.deps||[],spans:[],runs:[],attempt:0,
+                tasks.set(e.id,{id:e.id,op:e.op,priority:e.priority,deps:e.deps||[],spans:[],runs:[],attempt:0,
                     state:"WAITING",count:0,reason:"",blocker:"",pid:null,wait:0});
             }
             const t=tasks.get(e.id);
@@ -98,8 +100,10 @@ const Trace = (() => {
             if (e.attempt!=null) t.attempt=e.attempt;
             if (e.model_request_id) t.request=e.model_request_id;
             switch (e.event) {
+            case "priority": t.priority=e.priority; break;
             case "spawn":
             case "state":
+                if (e.state!=="WAITING_MESSAGE") pending.delete(e.id);
                 if (e.state==="FAILED" || e.state==="CANCELLED" || e.state==="SUCCEEDED") t.pid=null;
                 transition(t,e.state,e,i); break;
             case "wait_begin": case "wait_change": case "wait_end":
@@ -110,7 +114,11 @@ const Trace = (() => {
                 break;
             case "dispatch":
                 if (t.runs.length && e.attempt>t.runs.at(-1).attempt) retries++;
-                t.runs.push({seq:e.seq,attempt:e.attempt,time:e.time});
+                for (const [waiter,h] of pending) if (h.target===e.id) {
+                    h.grant=e; h.gap=dispatches-h.start;
+                    pending.delete(waiter);
+                }
+                t.runs.push({seq:e.seq,attempt:e.attempt,time:e.time,base:e.base_priority,effective:e.effective_priority});
                 t.count++; dispatches++;
                 reserved=e.local_reserved_mib??e.reserved_mib; busy=e.local_active??e.active_after??(busy+1); models=e.model_slots_used;
                 break;
@@ -119,16 +127,26 @@ const Trace = (() => {
             case "worker_start": t.pid=t.lastPid=e.pid; break;
             case "worker_limits": t.cgroup=e.cgroup; t.limit=e.memoryLimit; break;
             case "worker_exit": t.pid=null; t.exit=e.returncode; break;
-            case "peer_wait_start": connect(e.sender,e.id); break;
-            case "peer_yield": decisions.push(e); connect(e.sender,e.id); break;
+            case "peer_wait_start":
+                t.waitStart=e; connect(e.sender,e.id); break;
+            case "peer_yield":
+                decisions.push(e); connect(e.sender,e.id);
+                if (e.target) {
+                    const h={waiter:e.id,target:e.target,seq:e.seq,start:dispatches};
+                    handoffs.push(h); pending.set(e.id,h);
+                }
+                break;
             case "peer_send": sent++; connect(e.sender,e.recipient); break;
-            case "peer_recv": received++; break;
+            case "peer_recv":
+                if (t.waitStart && t.waitStart.attempt===e.attempt && t.waitStart.segment===e.segment)
+                    t.replyMs=e.time-t.waitStart.time;
+                t.waitStart=null; received++; break;
             }
         }
         const all=[...tasks.values()];
         const success=all.filter(t=>t.state==="SUCCEEDED").length;
         const failed=all.filter(t=>["FAILED","CANCELLED","SKIPPED"].includes(t.state)).length;
-        return {tasks,all,links:[...links.values()],decisions,dispatches,sent,received,retries,
+        return {tasks,all,links:[...links.values()],decisions,handoffs,dispatches,sent,received,retries,
                 success,failed,done,busy,reserved,cap,models,segment};
     }
 

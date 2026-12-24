@@ -24,7 +24,8 @@ for mode in off on; do
 done | tee "$out/priority.jsonl"
 jq -es '
   length==2 and all(.[]; .completed==10 and .failed==0 and .peak_slots==1 and
-    .targeted_yields==10 and .matched_handoffs==10 and .messages==30) and
+    .timed_replies==10 and (.lead_wait_p50_ms|type)=="number" and .lead_wait_p50_ms>=0 and
+    .lead_wait_p95_ms>=.lead_wait_p50_ms and .targeted_yields==10 and .matched_handoffs==10 and .messages==30) and
   (.[0] | .priority_inheritance==false and .immediate_handoffs==0 and
     .intervening_dispatches==30 and .inherited_dispatches==0 and .changed_picks==0) and
   (.[1] | .priority_inheritance==true and .immediate_handoffs==10 and

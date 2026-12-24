@@ -6,7 +6,7 @@ const assert=require("node:assert/strict");
 const Trace=require("../console/runtime.js");
 const data=fs.readFileSync(path.join(__dirname,"../console/demo.js"),"utf8");
 const demos=JSON.parse(data.slice(data.indexOf("["),data.lastIndexOf("]")+1));
-assert.equal(demos.length,4);
+assert.equal(demos.length,6);
 const views=demos.map(({events})=>{
     const text=events.map(e=>JSON.stringify(e)).join("\r\n");
     const offline=new Trace.Stream(), live=new Trace.Stream();
@@ -25,7 +25,26 @@ const views=demos.map(({events})=>{
     for (const row of live.rows) assert(!("result" in row || "args" in row || "value" in row));
     return state;
 });
-const [single,blocked,dual,repair]=views;
+const [single,blocked,dual,repair,off,on]=views;
+for (const v of [off,on]) {
+    assert.equal(v.success,7);
+    assert.equal(v.dispatches,8);
+    assert.equal(v.handoffs.length,1);
+    assert(Number.isFinite(v.tasks.get("lead").replyMs));
+    assert.equal(v.handoffs[0].grant.id,"fetch");
+    assert.equal(v.handoffs[0].waiter,"lead");
+}
+assert.deepEqual([off.handoffs[0].gap,on.handoffs[0].gap],[3,0]);
+const pick=on.handoffs[0].grant;
+assert.deepEqual(pick.inheritance_path,["lead","reviewer","check","fetch"]);
+assert.equal(pick.without_inheritance,"batch-1");
+assert.deepEqual([pick.base_priority,pick.effective_priority],[-10,10]);
+assert.equal(off.handoffs[0].grant.effective_priority,-10);
+assert.equal(on.tasks.get("fetch").priority,-10);
+const partial=new Trace.Stream();
+for (const e of demos[5].events) if (e.seq<pick.seq) partial.push(e);
+assert.equal(Trace.replay(partial.rows).handoffs[0].grant,undefined);
+assert(!JSON.stringify(partial.rows).includes("approved"));
 assert.deepEqual([single.success,single.dispatches,single.sent,single.received],[4,5,3,3]);
 assert.deepEqual(single.decisions[0].path,["reviewer","check","fetch"]);
 assert.deepEqual(single.tasks.get("lead").runs.map(x=>x.attempt),[1,1]);
@@ -49,4 +68,4 @@ const old=new Trace.Stream();
 old.append('{"event":"run","seq":1}\n{"event":"spawn","id":"test","seq":2}\n'+
     '{"event":"state","seq":3,"id":"test","state":"SUCCEEDED"}\n{"event":"complete","seq":4}',true);
 assert.equal(Trace.replay(old.rows).success,1);
-console.log("PASS console: four C traces, split lines, resume, redaction, legacy format and replay");
+console.log("PASS console: six C traces, priority comparison, split lines, resume, redaction, legacy format and replay");

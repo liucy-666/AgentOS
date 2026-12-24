@@ -1,4 +1,4 @@
-// Regenerate the four offline examples from the built C runtime.
+// Regenerate the offline examples from the built C runtime.
 // Store only scheduler metadata. Never copy workflow arguments or model output.
 const {spawnSync} = require("node:child_process");
 const fs = require("node:fs");
@@ -9,15 +9,19 @@ const cases = [
     ["多层依赖评审", "dependency_review", 1, "on-demand", 0],
     ["阻塞等待对照", "dependency_review", 1, "block", 1],
     ["双槽并行对照", "dependency_review", 2, "on-demand", 0],
-    ["代码修复与重试", "unicode_repair", 3, "on-demand", 0]
+    ["代码修复与重试", "unicode_repair", 3, "on-demand", 0],
+    ["单槽评审 · 关闭继承", "priority_review", 1, "on-demand", 0, "off"],
+    ["单槽评审 · 开启继承", "priority_review", 1, "on-demand", 0, "on"]
 ];
 const keys = new Set(("schema local_active local_reserved_mib seq segment event elapsed_ms id state previous attempt dispatch_seq policy peer_wait " +
+    "priority_inheritance priority base_priority effective_priority oldest_ready without_inheritance inheritance_path " +
     "workers memory_mib model_slots op deps parent resource sender recipient channel reason blocked_by " +
     "path target busy_before busy_after reserved_before_mib reserved_after_mib active_after reserved_mib " +
     "model_slots_used limit returncode counts pid waited_ms bytes continuation").split(" "));
-const demos = cases.map(([title, name, workers, policy, expected]) => {
+const demos = cases.map(([title, name, workers, policy, expected, inheritance]) => {
     const result = spawnSync(binary, ["run", "examples/"+name+".json", "--workers", String(workers),
-        "--memory-mib", String(Math.max(192,workers*96)), "--policy", "adaptive",
+        "--memory-mib", String(inheritance?512:Math.max(192,workers*96)), "--policy", "adaptive",
+        ...(inheritance?["--priority-inheritance",inheritance]:[]),
         "--peer-wait", policy, "--memory-pressure", "100", "--live"], {cwd:root,encoding:"utf8"});
     if (result.status !== expected) throw new Error(result.error || result.stderr || result.stdout);
     const events = result.stderr.trim().split(/\r?\n/).map(line => {

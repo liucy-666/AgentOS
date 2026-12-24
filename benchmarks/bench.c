@@ -13,7 +13,11 @@ typedef struct {
 /* Match a targeted yield to the first dispatch of that task while its
  * waiter is still waiting. Count only this workflow's intermediate grants. */
 typedef struct { Task *waiter,*target; int start; } Handoff;
-typedef struct { int n,dispatched; Handoff pending[MAX_TASKS]; } Tracker;
+typedef struct {
+    int n,dispatched;
+    double waiting_since,reply_ms;
+    Handoff pending[MAX_TASKS];
+} Tracker;
 typedef struct { int targets,matches,immediate,inherited,changed; long long bypasses; } ScheduleStats;
 
 static void observe(Tracker *tr,ScheduleStats *totals,Run *r,J *ev) {
@@ -136,6 +140,9 @@ static int run(const Options *o) {
     }
     int total=len(cases)*o->repeat;
     double *ms=calloc((size_t)total,sizeof *ms);
+    bool priority=EQ(o->suite,"priority");
+    double *replies=priority?calloc((size_t)total,sizeof *replies):NULL;
+    int timed=0;
     Run *runs=calloc((size_t)o->concurrency,sizeof *runs);
     int *ids=calloc((size_t)o->concurrency,sizeof *ids);
     Tracker *trackers=calloc((size_t)o->concurrency,sizeof *trackers);
@@ -144,7 +151,7 @@ static int run(const Options *o) {
     double hit=0,prompt=0,stored=0,logical=0;
     double begin=now();
     int rc=0;
-    if (!ms || !runs || !ids || !trackers) { rc=2; goto cleanup; }
+    if (!ms || !runs || !ids || !trackers || (priority && !replies)) { rc=2; goto cleanup; }
     while (done<total) {
         for (int c=0;c<o->concurrency;c++) {
             Run *r=&runs[c];
@@ -152,6 +159,7 @@ static int run(const Options *o) {
             if (!r->tasks) {
                 if (started>=total) continue;
                 tr->n=tr->dispatched=0;
+                tr->waiting_since=tr->reply_ms=-1;
                 Error e={0}; ids[c]=started++;
                 if (!init_run(r,&p,at(cases,ids[c]%len(cases)),opts,NULL,e)) {
                     fprintf(stderr,"benchmark: %s\n",e); rc=2; goto cleanup;
@@ -162,6 +170,13 @@ static int run(const Options *o) {
             EACH(ev,r->pending) {
                 observe(tr,&scheduling,r,ev);
                 const char *kind=str(ev,"event");
+                /* The priority fixture has exactly one receive by lead. Its
+                 * delay includes regaining a slot after the message arrives. */
+                if (priority && EQ(str(ev,"id"),"lead")) {
+                    if (EQ(kind,"peer_wait_start")) tr->waiting_since=number(ev,"elapsed_ms",-1);
+                    if (EQ(kind,"peer_recv") && tr->waiting_since>=0)
+                        tr->reply_ms=number(ev,"elapsed_ms",-1)-tr->waiting_since;
+                }
                 if (EQ(kind,"peer_recv")) delivered++;
                 if (EQ(kind,"peer_yield")) yields++;
                 if (EQ(kind,"worker_start")) launches++;
@@ -180,6 +195,7 @@ static int run(const Options *o) {
             }
             if (good && trace) good=trace_check(r,&calls,&checks,&matches);
             double elapsed=(now()-r->started)*1000;
+            if (good && priority && tr->reply_ms>=0) replies[timed++]=tr->reply_ms;
             if (good) ms[ok++]=elapsed;
             else {
                 fprintf(stderr,"%s case %d failed\n",o->suite,ids[c]);
@@ -201,6 +217,12 @@ static int run(const Options *o) {
         "p95_ms",percentile(ms,ok,.95),"p99_ms",percentile(ms,ok,.99),"worker_launches",N(launches),
         "peak_slots",N(peak),"messages",N(delivered),"yields",N(yields),"logical_bytes",N(logical),
         "stored_bytes",N(stored),"cache_hit_ratio",prompt?N(hit/prompt):NIL());
+    if (priority) {
+        qsort(replies,(size_t)timed,sizeof *replies,cmp);
+        put(report,"timed_replies",N(timed));
+        put(report,"lead_wait_p50_ms",percentile(replies,timed,.5));
+        put(report,"lead_wait_p95_ms",percentile(replies,timed,.95));
+    }
     put(report,"priority_inheritance",B(inherit));
     put(report,"targeted_yields",N(scheduling.targets));
     put(report,"matched_handoffs",N(scheduling.matches));
@@ -235,7 +257,7 @@ static int run(const Options *o) {
     if (ok!=total) rc=1;
 cleanup:
     if (runs) for (int c=0;c<o->concurrency;c++) free_run(&runs[c]);
-    free(trackers);
+    free(replies); free(trackers);
     free(ids); free(runs); free(ms); drop(cases); drop(opts); pool_free(&p); retail_close();
     return rc;
 }
