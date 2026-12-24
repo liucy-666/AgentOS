@@ -73,6 +73,7 @@ static void limits(Task *t) {
 }
 #endif
 static J *execute(Run *r,Task *t) {
+    if (t->peer && r->pool->experiment) return r->pool->experiment(t);
     J *deps=OBJ(), *ctx=chunks(&t->ctx);
     if (!ctx) { drop(deps); return failure("invalid UTF-8 context window or memory limit"); }
     EACH(k,get(t->spec,"deps")) {

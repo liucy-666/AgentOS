@@ -89,6 +89,8 @@ typedef struct {
     long events;
     const char *reason;
     J *backends;
+    /* Set only by the benchmark executable for its built-in C workload. */
+    J *(*experiment)(Task *);
 } Pool;
 
 typedef struct Run {
