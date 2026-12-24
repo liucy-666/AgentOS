@@ -39,6 +39,24 @@ static char *invoke(int code,const char *const argv[]) {
 }
 #define CTL(rc,...) invoke(rc,(const char *[]){"build/agentctl","--socket",sock,__VA_ARGS__,NULL})
 #define CLI(rc,...) invoke(rc,(const char *[]){"build/agentos",__VA_ARGS__,NULL})
+static void test_reports(void) {
+    FILE *f=fopen(flow,"w"); assert(f);
+    J *row=D("suite",S("retail"),"policy",S("adaptive"),"peer_wait",S("on-demand"),
+             "offered",N(2),"completed",N(2),"failed",N(0),"slots",N(1),"peak_slots",N(1),
+             "elapsed_s",N(1),"throughput",N(2),"trial",N(0),"compression",B(true));
+    print_json(f,row);
+    put(row,"trial",N(1)); put(row,"compression",B(false)); print_json(f,row);
+    fclose(f);
+    char *out=invoke(0,(const char *[]){"build/agentreport","csv",flow,NULL});
+    assert(strstr(out,",compression,trial,") && strstr(out,",true,0,") && strstr(out,",false,1,"));
+    free(out);
+    out=invoke(0,(const char *[]){"build/agentreport","html",flow,NULL});
+    assert(strstr(out,"<td>true</td><td>0</td>") && strstr(out,"<td>false</td><td>1</td>"));
+    free(out);
+    f=fopen(flow,"w"); assert(f);
+    put(row,"trial",N(-1)); print_json(f,row); drop(row); fclose(f);
+    free(invoke(1,(const char *[]){"build/agentreport","csv",flow,NULL}));
+}
 static void start_service(void) {
     daemon_pid=fork(); assert(daemon_pid>=0);
     if (!daemon_pid) {
@@ -97,8 +115,9 @@ static void mock_server(int fd) {
     const char *answers[]={"response_format is not supported",
         "{\"branches\":[{\"goal\":\"extract\",\"context\":[0],\"deps\":[]}]}",
         "{\"text\":\"ok\",\"evidence\":[{\"block\":0,\"quote\":\"HELLO\"},{\"block\":0,\"quote\":\"absent\"}],\"uncertainties\":[]}",
-        "synthesized"};
-    for (int i=0;i<4;i++) {
+        "synthesized",
+        "{\"branches\":[{\"goal\":\"over budget\",\"context\":[],\"deps\":[]}]}"};
+    for (int i=0;i<5;i++) {
         int conn=accept(fd,NULL,NULL);
         assert(conn>=0);
         FILE *stream=fdopen(conn,"r");
@@ -146,6 +165,11 @@ static void test_model(void) {
     close(fd);
     char *s=CLI(0,"goal","original input","--context-file",flow,"--timeout","6","--events",events);
     assert(strstr(s,"synthesized")); free(s);
+    s=CLI(1,"goal","stop after planning","--token-budget","12","--timeout","6");
+    J *budget=parse(s), *child=get(get(budget,"states"),"planner.1");
+    assert(number(budget,"tokens",0)==12 && EQ(str(child,"state"),"CANCELLED"));
+    assert(number(child,"attempts",-1)==0 && number(get(budget,"counts"),"CANCELLED",0)==2);
+    drop(budget); free(s);
     int status;
     assert(waitpid(server,&status,0)==server && !status);
     s=CLI(0,"inspect",events,"planner.1"); assert(strstr(s,"unmatched_evidence")); free(s);
@@ -164,11 +188,11 @@ int main(void) {
     snprintf(sock,sizeof sock,"%s/control.sock",dir); snprintf(db,sizeof db,"%s/jobs.db",dir);
     snprintf(events,sizeof events,"%s/test.log",dir); snprintf(flow,sizeof flow,"%s/input",dir);
     setenv("XDG_CONFIG_HOME",dir,1);
-    test_service(); test_model();
+    test_reports(); test_service(); test_model();
     unlink(db); unlink(flow); unlink(events);
     char *a=format("%s.lock",db), *b=format("%s.lock",sock);
     unlink(a); unlink(b); free(a); free(b);
     assert(!rmdir(dir));
-    puts("PASS daemon, request IDs, restart, live control, watch, model fallback, evidence, event replay");
+    puts("PASS CSV/HTML reports, daemon, request IDs, restart, live control, watch, model fallback, evidence, event replay");
     return 0;
 }

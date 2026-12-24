@@ -134,6 +134,29 @@ static void context(void) {
     assert(number(get(out,"peak_context"),"stored_payload_bytes",200000)<200000);
     drop(out);
 }
+static void prefix_routing(void) {
+    Pool p; Run r; Error e={0};
+    pool_init(&p,2,192,2);
+    drop(p.backends);
+    p.backends=parse("[{\"url\":\"first\",\"prefix\":[]},{\"url\":\"second\",\"prefix\":[]}]");
+    J *wf=parse("{\"context\":[\"shared\",\"special\"],\"tasks\":["
+        "{\"id\":\"short\",\"op\":\"read_context\",\"resource\":\"model\",\"context_indices\":[0]},"
+        "{\"id\":\"long\",\"op\":\"read_context\",\"resource\":\"model\"}]}");
+    J *opts=OBJ();
+    assert(init_run(&r,&p,wf,opts,NULL,e));
+    Task *shorter=lookup(&r,"short"), *longer=lookup(&r,"long");
+    route(&r,shorter,true); route(&r,longer,true);
+    assert(shorter->backend==0 && longer->backend==1);
+    shorter->result=OBJ(); longer->result=OBJ();
+    route(&r,shorter,false); route(&r,longer,false);
+    route(&r,longer,true);
+    assert(longer->backend==1);
+    route(&r,shorter,true);
+    assert(shorter->backend==0 && !admits(&r,shorter,NULL));
+    route(&r,shorter,false); route(&r,longer,false);
+    assert(admits(&r,shorter,NULL));
+    free_run(&r); pool_free(&p); drop(wf); drop(opts);
+}
 static void plans(void) {
     Task t={.id="p",.spec=parse("{\"args\":{\"goal\":\"original\",\"tools\":{\"review\":{\"workspace\":\"/tmp\",\"argv\":[\"review\"]}}}}")};
     J *bad=parse("{\"branches\":[{\"tool\":\"review\",\"deps\":[],\"argv\":[\"other\"]}]}");
@@ -146,7 +169,7 @@ static void plans(void) {
     drop(reply); drop(good); drop(t.spec);
 }
 int main(void) {
-    validation(); scenarios(); peers(); checkpoint(); context(); plans();
-    puts("PASS validation, atomic spawn, retries, limits, pressure, peer order, checkpoint recovery, context, planner authorization");
+    validation(); scenarios(); peers(); checkpoint(); context(); prefix_routing(); plans();
+    puts("PASS validation, atomic spawn, retries, limits, pressure, peer order, checkpoint recovery, context, prefix routing, planner authorization");
     return 0;
 }

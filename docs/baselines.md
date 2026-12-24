@@ -1,6 +1,6 @@
 # C 版基准与复现
 
-从仓库根目录运行 `make -j2`。`build/agentbench` 每次在标准输出写一行 JSON，诊断信息写到标准错误。`build/agentreport` 校验结果后导出 CSV 或 HTML。保留原始 JSONL，便于追查参数和分轮结果。
+从仓库根目录运行 `make -j2`。`build/agentbench` 每次在标准输出写一行 JSON，诊断信息写到标准错误。`build/agentreport` 校验结果后导出 CSV 或 HTML。用 `compression` 区分压缩配置，用 `trial` 区分 Retail 轮次。保留原始 JSONL，便于追查参数和分轮结果。
 
 ## 离线基准
 

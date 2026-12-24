@@ -4,7 +4,8 @@
 static const char *columns[]={"suite","policy","peer_wait","slots","memory_mib","concurrency","offered","completed",
     "failed","matching_states","calls","assertions","p50_ms","p95_ms","p99_ms","within_3s","throughput",
     "elapsed_s","peak_slots","worker_launches","child_cpu_s","max_child_rss_kib","messages","yields",
-    "logical_bytes","stored_bytes","cache_hit_ratio",NULL};
+    "logical_bytes","stored_bytes","cache_hit_ratio","compression","trial",
+    "within_1s","within_2s","within_4s","within_5s",NULL};
 static void cell(const char *s,bool html,bool header) {
     if (!html) { fputs(s,stdout); return; }
     const char *tag=header?"th":"td";
@@ -14,6 +15,8 @@ static bool valid(J *r) {
     return one_of(str(r,"suite"),"telecom retail peer context pressure repair workflow repository") &&
         one_of(str(r,"policy"),"fifo aware adaptive") &&
         one_of(str(r,"peer_wait"),"always block on-demand") &&
+        (!get(r,"compression") || cJSON_IsBool(get(r,"compression"))) &&
+        (!get(r,"trial") || integer(get(r,"trial"),0,INT_MAX)) &&
         integer(get(r,"offered"),1,INT_MAX) && integer(get(r,"completed"),0,INT_MAX) &&
         integer(get(r,"failed"),0,INT_MAX) &&
         number(r,"offered",0)==number(r,"completed",0)+number(r,"failed",0) &&
@@ -28,6 +31,7 @@ static void row(J *r,bool html) {
         J *v=get(r,columns[i]);
         if (!r) cell(columns[i],html,true);
         else if (i<3) cell(text(v),html,false);
+        else if (cJSON_IsBool(v)) cell(cJSON_IsTrue(v)?"true":"false",html,false);
         else {
             char buf[64]="";
             if (isnum(v)) snprintf(buf,sizeof buf,"%.10g",v->valuedouble);

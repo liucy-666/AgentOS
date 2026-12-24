@@ -5,6 +5,7 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wformat=2
 LDLIBS += -lcurl -lsqlite3 -lcrypto -lutf8proc -lz -lm
 COMMON = build/json.o build/cJSON.o
+TRACES = benchmarks/trace.c benchmarks/telecom.c benchmarks/retail.c benchmarks/trace.h
 RUNTIME = $(COMMON) $(addprefix build/,context.o validate.o runtime.o resources.o peer.o worker.o operations.o model.o sandbox.o repository.o cli.o)
 PROGRAMS = build/agentos build/agentosd build/agentctl build/text-review build/agentbench build/agentreport
 all: $(PROGRAMS)
@@ -25,13 +26,16 @@ build/test-runtime: tests/runtime.c $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 build/test-integration: tests/integration.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
-test: all build/test-runtime build/test-integration
+build/test-traces: tests/traces.c $(TRACES) $(RUNTIME)
+	$(CC) $(CPPFLAGS) -Ibenchmarks $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
+test: all build/test-runtime build/test-traces build/test-integration
 	build/test-runtime
+	build/test-traces
 	build/test-integration
 	printf 'Straße\nTest\nSTRASSE\n' | build/text-review - | grep -F '[[1,3]]'
 build/agentreport: benchmarks/report.c $(COMMON)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
-build/agentbench: benchmarks/bench.c benchmarks/trace.c benchmarks/telecom.c benchmarks/retail.c benchmarks/trace.h $(RUNTIME)
+build/agentbench: benchmarks/bench.c $(TRACES) $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
 bench: all
 	build/agentbench context
