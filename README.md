@@ -6,7 +6,7 @@ AgentOS 是一个运行在 Linux 用户态的多 Agent 运行时。你可以用 
 
 ## 打开本地控制台
 
-在浏览器中打开 [console/index.html](console/index.html)，无需启动服务。选择「多层依赖评审」并点「定位决策」，查看组长沿着评审和校验的依赖找到取数任务，释放一个工作槽。切换「阻塞等待对照」和「双槽并行对照」即可比较。支持导入 JSONL、实时跟随、逐步回放和单文件打包，详见[演示与采集指南](docs/console.md)。
+在浏览器中打开 [console/index.html](console/index.html)，无需启动服务。默认显示两次单槽评审的调度顺序。点击「关闭继承」和「开启继承」两行里的「取数」，比较组长让位后插入的后台任务数，并查看有效优先级沿依赖链传递的路径。支持导入 JSONL、实时跟随、逐步回放和单文件打包，详见[演示与采集指南](docs/console.md)。
 
 ## 从一个工作槽运行三个 Agent
 
@@ -22,6 +22,17 @@ build/agentos run examples/team_review.json --workers 1 --memory-mib 96 --policy
 ```
 
 在[三人评审](examples/team_review.json)中，测试员先发送消息，组长要求先读评审员的回复。组长让出唯一的工作槽，评审员得以运行。结果中的 `counts.SUCCEEDED` 应为 3，`states.lead.result.received` 中的发送者依次为 `reviewer` 和 `tester`。
+
+## 高优先级任务为什么还要等
+
+[单槽评审](examples/priority_review.json)里，组长等待评审回复，评审依赖校验和取数。三个独立后台任务的优先级都高于取数。使用同一组输入，比较两次运行。
+
+```bash
+build/agentbench priority --priority-inheritance off --repeat 10
+build/agentbench priority --priority-inheritance on --repeat 10
+```
+
+两组都按需让位。重点对照 `immediate_handoffs`、组长等待中位数 `lead_wait_p50_ms` 和完整工作流中位数 `p50_ms`。详见[调度规则](docs/adaptive.md)、[基准口径](docs/baselines.md#单槽优先级对照)和[一次 Linux 实测](docs/priority-634f815.csv)。
 
 ## 看一次故障重试和补丁生成
 

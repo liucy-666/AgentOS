@@ -59,6 +59,7 @@ build/agentos context "$out/events.jsonl"
 | --- | --- |
 | `--workers N`、`--memory-mib N`、`--model-slots N` | 默认 3 个工作槽、288 MiB 预留池和 1 个模型槽 |
 | `--policy fifo\|aware\|adaptive` | 本地默认 `fifo`，选择方法见[调度说明](adaptive.md) |
+| `--priority-inheritance on\|off` | `adaptive` 默认开启，其他策略不支持开启。`off` 用于固定其他条件的对照实验 |
 | `--peer-wait block\|always\|on-demand` | `adaptive` 默认按需让位，其他策略默认阻塞。`--yield-on-receive` 等同 `always`，不能重复指定 |
 | `--memory-pressure P` | PSI 阈值，范围 0 到 100，默认 10。设为 0 可复现并发压到 1 的情况 |
 | `--token-budget N`、`--wall-seconds N` | 达到已报告的令牌数或工作流时限后取消未完成任务。并发中的模型调用可能超出令牌预算 |
@@ -67,7 +68,7 @@ build/agentos context "$out/events.jsonl"
 
 ## 3. 守护进程与在线控制
 
-一个终端运行 `build/agentosd`。默认共享 4 个工作槽、768 MiB 和 2 个模型槽，每个工作流默认使用至多 2 个工作槽，默认策略为 `aware`。服务启动时可用 `--per-workflow-workers` 调整单工作流默认值。客户端提交时可以指定 `--workers`、`--model-slots`、`--policy`、`--peer-wait`、`--token-budget` 和 `--wall-seconds`。共享池总容量由服务控制。
+一个终端运行 `build/agentosd`。默认共享 4 个工作槽、768 MiB 和 2 个模型槽，每个工作流默认使用至多 2 个工作槽，默认策略为 `aware`。服务启动时可用 `--per-workflow-workers` 调整单工作流默认值。客户端提交时可以指定 `--workers`、`--model-slots`、`--policy`、`--peer-wait`、`--priority-inheritance`、`--token-budget` 和 `--wall-seconds`。共享池总容量由服务控制。
 
 在另一个终端提交任务。相同的 `--request-id`、工作流和配置会返回相同的 ID。若想重跑一次，请换用新的请求 ID 或省略该选项。
 
@@ -110,7 +111,7 @@ build/client-example
 ```
 
 - `agentos_client_new(NULL)` 选择默认套接字，也可传入路径。每次请求新建连接。使用结束后调用 `agentos_client_free`。
-- `agentos_validate`、`agentos_submit` 和 `agentos_run` 接收工作流 JSON 字符串和可选的参数对象字符串。`agentos_run` 提交后等到终态。`agentos_request` 可发送单次请求，例如查询 `top`。
+- `agentos_validate`、`agentos_submit` 和 `agentos_run` 接收工作流 JSON 字符串和可选的参数对象字符串。例如传入 `{"policy":"adaptive","priority_inheritance":false}` 可关闭继承。`priority_inheritance` 使用 JSON 布尔值。`agentos_run` 提交后等到终态。`agentos_request` 可发送单次请求，例如查询 `top`。
 - `agentos_wait` 的超时单位为秒，0 表示无限等待。超时返回空指针，`agentos_timed_out` 为真。任务会继续执行，可用 `agentos_result` 查询或用 `agentos_cancel` 取消。
 - `agentos_watch` 从指定序号之后回放。事件字符串只在回调内有效，回调返回非零值可结束监听。保存最后处理的 `seq` 即可续读。
 - 返回的 JSON 字符串由调用方用 `free` 释放。空指针表示请求失败，用 `agentos_error` 取错误。拿到结果后仍需检查工作流的 `status`，包括 `FAILED` 和 `CANCELLED`。

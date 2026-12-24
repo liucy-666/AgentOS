@@ -19,13 +19,51 @@ build/agentreport html "$out/results.jsonl" > "$out/summary.html"
 | --- | --- | --- |
 | `context` | 8 个读者共享 1 MiB 基础块，各自追加私有记录 | `logical_bytes` 和 `stored_bytes`。关闭压缩仍会去重 |
 | `peer` | 双方交替发送提案、反馈和修订 | `messages`、`yields`、完成数 |
+| `priority` | 组长等待多层依赖，另有三个后台任务竞争唯一的工作槽 | 直接交接次数、组长等待时长、完整工作流耗时 |
 | `pressure` | 12 个进程分别尝试申请 12 到 24 MiB 内存 | 峰值工作槽、拒绝分配、子进程 CPU 时间 |
 | `repair` | 离线 Unicode 工作流，包含一次重试和一次修订 | 节点完成、进程启动次数、耗时 |
 | `workflow --file FILE` | 自定义工作流 | 相同输入在各组参数下的差异 |
 | `repository` | C 示例仓库中的真实编译与修复 | 需要模型服务、委派的 cgroup 和 bubblewrap，可能产生费用 |
 | `telecom`、`retail` | 固定语料的两方状态回放 | 断言通过数、最终状态一致数和回放完成数 |
 
-默认采用 `adaptive`、2 个工作槽、512 MiB、并发 1、重复 1 轮。`--workers` 限制同一资源池内同时运行的任务数，`--concurrency` 限制同时推进的工作流数，`--repeat` 重复整套输入。比较策略时固定 `--peer-wait`，避免把让位策略的差异算入调度收益。`--memory-mib` 控制调度器预留容量。硬件、内核、CPU 负载和资源组配置也会影响耗时。
+默认采用 `adaptive`、2 个工作槽、512 MiB、并发 1、重复 1 轮。`priority` 默认使用 1 个工作槽。`--workers` 限制同一资源池内同时运行的任务数，`--concurrency` 限制同时推进的工作流数，`--repeat` 重复整套输入。比较策略时固定 `--peer-wait`，避免把让位策略的差异算入调度收益。`--memory-mib` 控制调度器预留容量。硬件、内核、CPU 负载和资源组配置也会影响耗时。
+
+## 单槽优先级对照
+
+两次命令运行同一份[七任务输入](../examples/priority_review.json)。保持工作槽、内存、按需让位、老化和后台工作量一致，只切换优先级继承。
+
+```bash
+out=$(mktemp -d build/priority-bench.XXXXXX)
+for mode in off on; do
+  build/agentbench priority --priority-inheritance "$mode" --repeat 10
+done | tee "$out/priority.jsonl"
+build/agentreport csv "$out/priority.jsonl" > "$out/priority.csv"
+build/agentreport html "$out/priority.jsonl" > "$out/priority.html"
+```
+
+| 指标 | 统计口径 |
+| --- | --- |
+| `targeted_yields` | 有目标任务的让位次数 |
+| `matched_handoffs` | 等待者仍在等消息时，目标首次获得工作槽的次数 |
+| `immediate_handoffs` | 让位后同一工作流的下一次调度直接选中目标的次数 |
+| `intervening_dispatches` | 所有匹配记录中，从让位到目标获得工作槽之间的其他调度次数之和 |
+| `inherited_dispatches` | 实际调度时，有效优先级高于基础优先级的次数 |
+| `changed_picks` | 同一轮里使用基础优先级会选中其他任务的次数 |
+| `timed_replies`、`lead_wait_p50_ms`、`lead_wait_p95_ms` | 成功工作流中，组长从开始等待到实际接收回信的样本数、中位数和第 95 百分位，包含重新获得工作槽的时间 |
+| `p50_ms`、`p95_ms` | 整个成功工作流从启动到所有任务结束的对应耗时 |
+
+先核对完成数、消息数、峰值工作槽和匹配次数，再比较调度间隔和等待时间。三个后台任务在两组中都要执行，改变它们与评审链的先后顺序可以缩短组长的等待，完整工作流的耗时可能接近。此处的等待收益适用于这个构造的优先级反转场景。
+
+### 一次实测
+
+[提交 634f815 的 Ubuntu 24.04 验收](https://github.com/liucy-666/AgentOS/actions/runs/51550740316)使用上述默认配置，各跑十次。下表和[完整 CSV](priority-634f815.csv)来自该次验收日志中的两行汇总，CSV 由 `agentreport` 转换。
+
+| 优先级继承 | 完成数 | 直接交接 | 插入调度总数 | 组长等待 P50 / P95 | 整体耗时 P50 / P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 关闭 | 10/10 | 0/10 | 30 | 69.62 / 70.74 ms | 70.82 / 71.92 ms |
+| 开启 | 10/10 | 10/10 | 0 | 6.54 / 6.60 ms | 71.29 / 72.42 ms |
+
+本次组长等待中位数下降约 90.6%。后台工作移到回信之后，整体耗时中位数增加约 0.47 ms。十次样本的 P95 取排序后的最大值，适合复现实验，不宜用于推断线上尾延迟。验收固定检查调度顺序、工作量和资源占用，耗时只做记录。
 
 ## 公开数据回放
 
