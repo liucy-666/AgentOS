@@ -153,4 +153,14 @@ int daemon_cli(int, char **);
 int client_cli(int, char **);
 void tree(J *, const char *, int);
 int query_log(const char *, const char *, const char *);
+J *child_spec(Task *, const char *, const char *, J *, J *);
+J *plan_reply(Task *, J *, int);
+J *json_reply(char *);
+char *completion(Task *, const char *, const char *, J *, bool, J **, char *);
+bool optnum(const char *, double, double, bool, double *);
+bool launch_option(J *, const char *, const char *);
+void launch_worker(Run *, Task *);
+const char *block_key(Block *);
+char *default_path(const char *);
+int unix_socket(const char *, bool);
 #endif
