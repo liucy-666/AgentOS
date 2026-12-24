@@ -1,0 +1,9 @@
+*
+!Makefile
+!src/
+!include/
+!vendor/
+!examples/
+!scripts/
+!benchmarks/
+!tests/

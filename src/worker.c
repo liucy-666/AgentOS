@@ -92,14 +92,14 @@ void worker_signal(Task *t,bool pause) {
     (void)t; (void)pause;
 #endif
 }
-static void finish_worker(Run *r,Task *t,int rc) {
 #ifndef _WIN32
+static void finish_worker(Run *r,Task *t,int rc) {
     if (t->fd>=0) close(t->fd);
-#endif
     event(r,t,"worker_exit",D("returncode",N(rc),"pid",N(t->pid),"cgroup",group_info(t)));
     t->pid=0; t->fd=-1;
     group_remove(r,t);
 }
+#endif
 void stop_worker(Run *r,Task *t) {
 #ifndef _WIN32
     if (t->pid>0) {

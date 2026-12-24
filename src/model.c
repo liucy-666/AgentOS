@@ -141,6 +141,9 @@ char *completion(Task *t,const char *backend,const char *system,J *payload,
             if (!*usage) *usage=OBJ();
             put(*usage,"request_ms",N((now()-start)*1000));
             if (res.first) put(*usage,"ttft_ms",N((res.first-start)*1000));
+            double visible=number(*usage,"completion_tokens",0)-number(get(*usage,"completion_tokens_details"),"reasoning_tokens",0);
+            if (visible>1 && res.first && res.last>res.first)
+                put(*usage,"tpot_ms",N((res.last-res.first)*1000/(visible-1)));
             double cached=number(*usage,"prompt_cache_hit_tokens",number(get(*usage,"prompt_tokens_details"),"cached_tokens",0));
             put(*usage,"cached_tokens",N(cached));
         } else if ((status==400 || status==422) && res.body &&

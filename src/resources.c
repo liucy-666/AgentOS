@@ -32,7 +32,6 @@ void route(Run *r,Task *t,bool acquire) {
                 while (k<t->ctx.count && k<len(prefix)) {
                     Slice v=t->ctx.item[k];
                     char key[128];
-                    extern const char *block_key(Block *);
                     snprintf(key,sizeof key,"%s:%zu:%zu",block_key(v.block),v.off,v.size);
                     if (!EQ(key,text(at(prefix,k)))) break;
                     k++;
@@ -49,7 +48,6 @@ void route(Run *r,Task *t,bool acquire) {
             J *prefix=ARR();
             for (int i=0;i<t->ctx.count;i++) {
                 Slice v=t->ctx.item[i];
-                extern const char *block_key(Block *);
                 char *key=format("%s:%zu:%zu",block_key(v.block),v.off,v.size);
                 add(prefix,S(key)); free(key);
             }

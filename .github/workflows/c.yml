@@ -14,8 +14,22 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev libsqlite3-dev libutf8proc-dev zlib1g-dev bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev libsqlite3-dev libutf8proc-dev zlib1g-dev bubblewrap jq
       - run: make -j2
-      - run: make test
+      - run: bash scripts/accept.sh build/evidence
       - run: make bench
       - run: make traces
+      - name: Check the C-only tree and command wrappers
+        run: |
+          test -z "$(git ls-files '*.py' '*.pyc' '*.ipynb' 'pyproject.toml' 'setup.cfg')"
+          for f in scripts/*.sh; do bash -n "$f"; done
+          make install DESTDIR="$RUNNER_TEMP/install"
+          "$RUNNER_TEMP/install/usr/local/bin/agentos" doctor
+      - name: Verify delegated Linux limits
+        run: |
+          if test -d /run/systemd/system; then
+            sudo systemd-run --wait --pipe --collect --property="User=$(id -un)" --property=Delegate=yes \
+              --working-directory="$PWD" /usr/bin/bash scripts/test-delegation.sh
+          else
+            echo "No systemd on this runner, delegated controls skipped."
+          fi

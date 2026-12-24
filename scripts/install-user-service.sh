@@ -6,7 +6,7 @@ case "${1:-}" in
   '') options='' ;;
   *) echo 'usage: bash scripts/install-user-service.sh [--sandbox]' >&2; exit 2 ;;
 esac
-bin=$(command -v agentosd) || { echo 'Install agentos-runtime and activate its environment first.' >&2; exit 2; }
+bin=$(command -v agentosd) || { echo 'Run make install and add its bin directory to PATH first.' >&2; exit 2; }
 [[ "$bin" =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo 'Use an absolute executable path without shell metacharacters.' >&2; exit 2; }
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$dir"

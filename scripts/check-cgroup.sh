@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-parent=${1:-/sys/fs/cgroup}
-if [[ $(stat -fc '%T' "$parent") != cgroup2fs ]]; then
-  echo "The parent directory must be on a writable cgroup v2 filesystem" >&2
-  exit 2
-fi
-root=$(mktemp -d "$parent/agentos-check.XXXXXX")
+cd "$(dirname "$0")/.."
+parent=${1:-${AGENTOS_CGROUP_ROOT:-/sys/fs/cgroup}}
+[[ $(stat -fc '%T' "$parent") == cgroup2fs ]]
+root=$(mktemp -d "$parent/agentos-check.XXXXXXXX")
 trap 'rmdir "$root"' EXIT
-echo '+cpu +memory' > "$root/cgroup.subtree_control"
-if grep -qw pids "$root/cgroup.controllers"; then
-  echo '+pids' > "$root/cgroup.subtree_control"
-fi
-export AGENTOS_TEST_CGROUP="$root"
-python3 -B -m agentos doctor
-python3 -B -m unittest discover -s tests -v
+echo '+cpu +memory +pids' > "$root/cgroup.subtree_control"
+export AGENTOS_CGROUP_ROOT="$root"
+make -s all
+build/agentos doctor
+work=$(mktemp -d)
+trap 'rm -f "$work/events" "$work/summary"; rmdir "$work" "$root"' EXIT
+rc=0
+printf '%s\n' '{"tasks":[{"id":"quota","op":"cpu_bound","cpu_percent":25,"cpu_seconds":1,"memory_mib":64,"timeout":15}]}' |
+  build/agentos run - --events "$work/events" > "$work/summary" || rc=$?
+[[ $rc == 1 ]]
+jq -es 'any(.[]; .event=="worker_limits" and .cgroup["cpu.max"]=="25000 100000" and .cgroup["memory.max"]=="67108864") and
+        any(.[]; .event=="worker_exit" and .returncode == -9 and (.cgroup["cpu.stat"] | test("nr_throttled [1-9]")))' "$work/events"
+[[ -z $(find "$root" -mindepth 1 -type d -print -quit) ]]

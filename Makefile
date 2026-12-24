@@ -6,7 +6,7 @@ CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wformat=2
 LDLIBS += -lcurl -lsqlite3 -lcrypto -lutf8proc -lz -lm
 COMMON = build/json.o build/cJSON.o
 RUNTIME = $(COMMON) $(addprefix build/,context.o validate.o runtime.o resources.o peer.o worker.o operations.o model.o sandbox.o repository.o cli.o)
-PROGRAMS = build/agentos build/agentosd build/agentctl build/text-review build/agentbench
+PROGRAMS = build/agentos build/agentosd build/agentctl build/text-review build/agentbench build/agentreport
 all: $(PROGRAMS)
 
 build:
@@ -29,6 +29,8 @@ test: all build/test-runtime build/test-integration
 	build/test-runtime
 	build/test-integration
 	printf 'Straße\nTest\nSTRASSE\n' | build/text-review - | grep -F '[[1,3]]'
+build/agentreport: benchmarks/report.c $(COMMON)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDFLAGS) -lcrypto -lutf8proc -lm -o $@
 build/agentbench: benchmarks/bench.c benchmarks/trace.c benchmarks/telecom.c benchmarks/retail.c benchmarks/trace.h $(RUNTIME)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter-out %.h,$^) $(LDFLAGS) $(LDLIBS) -o $@
 bench: all
@@ -36,14 +38,17 @@ bench: all
 	build/agentbench context --no-compression
 	build/agentbench peer --workers 1 --memory-mib 96 --repeat 4
 	build/agentbench pressure
-	build/agentbench repair
+	build/agentbench repair > build/summary.jsonl
+	build/agentreport csv build/summary.jsonl
+	build/agentreport html build/summary.jsonl > build/summary.html
 traces: all
 	bash scripts/fetch-traces.sh
 	build/agentbench telecom --workers 1 --concurrency 4
 	build/agentbench retail --concurrency 2
+	build/agentbench retail --trial 1 --concurrency 2
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
-	install -m 755 build/agentos build/agentbench build/text-review $(DESTDIR)$(PREFIX)/bin/
+	install -m 755 build/agentos build/agentbench build/agentreport build/text-review $(DESTDIR)$(PREFIX)/bin/
 	ln -sf agentos $(DESTDIR)$(PREFIX)/bin/agentosd
 	ln -sf agentos $(DESTDIR)$(PREFIX)/bin/agentctl
 clean:

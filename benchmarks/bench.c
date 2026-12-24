@@ -13,10 +13,13 @@ typedef struct {
 static J *shared_context(void) {
     J *wf=OBJ(), *common=ARR(),*tasks=ARR();
     char *s=malloc(MIB+1);
-    memset(s,'A',MIB); s[MIB]=0;
+    const char *line="Test fixture: parse a Unicode label, trim whitespace, and normalize its case.\n";
+    for (size_t i=0,n=strlen(line);i<MIB;i++) s[i]=line[i%n];
+    s[MIB]=0;
     add(common,S(s));
     for (int i=0;i<8;i++) {
-        memset(s,'a'+i,8192); s[8192]=0;
+        size_t pos=0;
+        for (int k=0;k<256;k++) pos+=(size_t)sprintf(s+pos,"Agent %d: private development notes.\n",i);
         char id[16]; snprintf(id,sizeof id,"reader-%d",i);
         J *append=ARR(); add(append,S(s));
         add(tasks,D("id",S(id),"op",S("read_context"),"append",append));
@@ -147,7 +150,8 @@ static int run(const Options *o) {
     }
     double elapsed=fmax(now()-begin,.000001);
     qsort(ms,(size_t)ok,sizeof *ms,cmp);
-    J *report=D("suite",S(o->suite),"policy",S(o->policy),"slots",N(o->slots),"memory_mib",N(o->mem),
+    J *report=D("suite",S(o->suite),"policy",S(o->policy),"slots",N(o->slots),"memory_mib",N(o->mem),"compression",B(o->compress),
+        "peer_wait",S(o->wait?o->wait:EQ(o->policy,"adaptive")?"on-demand":"block"),
         "concurrency",N(o->concurrency),"offered",N(total),"completed",N(ok),"failed",N(total-ok),
         "elapsed_s",N(elapsed),"throughput",N(ok/elapsed),"p50_ms",percentile(ms,ok,.5),
         "p95_ms",percentile(ms,ok,.95),"p99_ms",percentile(ms,ok,.99),"worker_launches",N(launches),
@@ -155,7 +159,14 @@ static int run(const Options *o) {
         "stored_bytes",N(stored),"cache_hit_ratio",prompt?N(hit/prompt):NIL());
     if (trace) put(report,"calls",N(calls));
     if (EQ(o->suite,"telecom")) put(report,"assertions",N(checks));
-    if (EQ(o->suite,"retail")) put(report,"matching_states",N(matches));
+    if (EQ(o->suite,"retail")) {
+        put(report,"matching_states",N(matches));
+        put(report,"trial",N(o->trial));
+        if ((o->trial==0 || o->trial==1) && matches!=66*o->repeat) {
+            fprintf(stderr,"retail state matches differ from the frozen reference count\n");
+            rc=1;
+        }
+    }
     if (EQ(o->suite,"telecom") && (calls!=320*o->repeat || checks!=89*o->repeat)) rc=1;
     for (int sec=1;sec<=5;sec++) {
         int n=0;

@@ -39,7 +39,6 @@ static J *send_value(Task *t,J *step) {
     }
     return obj;
 }
-void launch_worker(Run *,Task *);
 void peer_step(Run *r,Task *t) {
     J *step=current(t);
     if (!step) {
