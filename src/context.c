@@ -9,6 +9,7 @@ extern int uncompress(unsigned char *,uLong *,const unsigned char *,uLong);
 #include <sys/mman.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
 #endif
 
 /* One immutable backing per unique payload. Windows retain their offsets even
@@ -54,6 +55,9 @@ static Block *intern(Run *r,const char *s) {
             fcntl(fd,F_ADD_SEALS,F_SEAL_SEAL|F_SEAL_WRITE|F_SEAL_SHRINK|F_SEAL_GROW)==0) {
             if (b->stored) {
                 void *p=mmap(NULL,b->stored,PROT_READ,MAP_SHARED,fd,0);
+                /* Some kernels reject even read-only shared mappings after F_SEAL_WRITE. */
+                if (p==MAP_FAILED && errno==EPERM)
+                    p=mmap(NULL,b->stored,PROT_READ,MAP_PRIVATE,fd,0);
                 if (p!=MAP_FAILED) b->bytes=p;
             } else b->bytes=(unsigned char *)"";
         }
