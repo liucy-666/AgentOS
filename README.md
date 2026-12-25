@@ -214,7 +214,9 @@ $$\mathrm{Yield}(w) \iff \exists\, u \in \mathcal{P}(w) \cap V_{\mathrm{READY}} 
 
 **优先级继承与自适应打分规则**：在未完成的任务依赖关系 $E_{\mathrm{dag}}^{\mathrm{act}}$ 与当前的消息等待关系 $E_{\mathrm{msg}}^{\mathrm{act}}$ 上，有效优先级沿依赖和等待关系逐层向上传播（基础优先级 $p_{\mathrm{base}}(u) \in [p_{\min},\, p_{\max}]$）：
 
-$$p_{\mathrm{eff}}(u) = \max\!\left\{\, p_{\mathrm{base}}(u),\; \max_{(v \to u) \in E_{\mathrm{dag}}^{\mathrm{act}} \cup E_{\mathrm{msg}}^{\mathrm{act}}} p_{\mathrm{eff}}(v) \,\right\}$$
+```math
+p_{\mathrm{eff}}(u) = \max\!\left\{\, p_{\mathrm{base}}(u),\; \max_{(v \to u) \in E_{\mathrm{dag}}^{\mathrm{act}} \cup E_{\mathrm{msg}}^{\mathrm{act}}} p_{\mathrm{eff}}(v) \,\right\}
+```
 
 对当前所有满足资源上限的就绪任务 $u$，在采样时刻 $t$ 计算综合调度分：
 
