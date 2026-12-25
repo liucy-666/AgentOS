@@ -21,8 +21,8 @@ mkdir -p "$tree"/{usr/bin,usr/lib,dev,proc,sys,tmp,root,run,etc,bin,project/data
 dpkg-deb -x "$pkg" "$tmp/image"
 cp /bin/busybox "$tree/bin/"
 ln -s busybox "$tree/bin/sh"
-cp build/agentbench "$tree/usr/bin/"
-ldd build/agentbench | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | sort -u |
+cp build/relaybench "$tree/usr/bin/"
+ldd build/relaybench | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | sort -u |
   xargs cp --parents -L -t "$tree"
 cp "$cache"/{retail,orders,users,products}.json "$tree/project/data/"
 cat > "$tree/init" <<'GUEST'
@@ -54,7 +54,7 @@ for cell in fifo adaptive; do
   export AGENTOS_CGROUP_ROOT=/sys/fs/cgroup/$cell.scope
   mkdir -p "$AGENTOS_CGROUP_ROOT/launcher"
   echo '+cpu +memory +pids' > "$AGENTOS_CGROUP_ROOT/cgroup.subtree_control"
-  sh -c 'echo $$ > "$AGENTOS_CGROUP_ROOT/launcher/cgroup.procs"; exec agentbench retail --data data --policy "$1" --peer-wait on-demand --workers 2 --concurrency 2' run "$cell" > "$cell.json"
+  sh -c 'echo $$ > "$AGENTOS_CGROUP_ROOT/launcher/cgroup.procs"; exec relaybench retail --data data --policy "$1" --peer-wait on-demand --workers 2 --concurrency 2' run "$cell" > "$cell.json"
   echo "BEGIN_$cell"
   cat "$cell.json"
   echo "END_$cell"

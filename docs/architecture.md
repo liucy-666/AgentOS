@@ -1,8 +1,8 @@
-# AgentOS C 运行时设计
+# RelayOS C 运行时设计
 
 ## 从提交到完成
 
-`agentos run` 在本地创建一个资源池和一个工作流。`agentosd` 在同一事件循环中交替推进多个工作流，`agentctl` 通过用户私有的 Unix 套接字发送请求。两个入口复用同一套验证、调度和执行代码。核心数据结构见 [agentos.h](../include/agentos.h)。
+`relayos run` 在本地创建一个资源池和一个工作流。`relayosd` 在同一事件循环中交替推进多个工作流，`relayctl` 通过用户私有的 Unix 套接字发送请求。两个入口复用同一套验证、调度和执行代码。核心数据结构见 [agentos.h](../include/agentos.h)。
 
 | 对象 | 职责 |
 | --- | --- |

@@ -9,10 +9,10 @@ bash scripts/fetch-traces.sh "$cache"
 for suite in telecom retail; do
   for slots in 1 2; do
     for policy in fifo aware adaptive; do
-      build/agentbench "$suite" --data "$cache" --policy "$policy" --peer-wait on-demand \
+      build/relaybench "$suite" --data "$cache" --policy "$policy" --peer-wait on-demand \
         --workers "$slots" --memory-mib "$((256*slots))" --concurrency 4 >> "$output/results.jsonl"
     done
   done
 done
-build/agentreport csv "$output/results.jsonl" > "$output/report.csv"
-build/agentreport html "$output/results.jsonl" > "$output/report.html"
+build/relayreport csv "$output/results.jsonl" > "$output/report.csv"
+build/relayreport html "$output/results.jsonl" > "$output/report.html"

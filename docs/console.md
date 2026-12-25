@@ -1,6 +1,6 @@
 # 运行时调度控制台
 
-直接在本地浏览器打开 [console/index.html](../console/index.html)。页面无需安装依赖，不启动 Web 服务。若要只携带一个文件，在项目根目录用 Node.js 18 或更高版本运行 `node scripts/pack-console.cjs`，然后打开 `build/AgentOS-Console.html`。这一步也可以用 `make console` 完成。
+直接在本地浏览器打开 [console/index.html](../console/index.html)。页面无需安装依赖，不启动 Web 服务。若要只携带一个文件，在项目根目录用 Node.js 18 或更高版本运行 `node scripts/pack-console.cjs`，然后打开 `build/RelayOS-Console.html`。这一步也可以用 `make console` 完成。
 
 ## 先看推理路由
 
@@ -35,26 +35,26 @@
 
 ```bash
 out=$(mktemp -d build/console.XXXXXX)
-build/agentos run examples/dependency_review.json --workers 1 --memory-mib 192 \
+build/relayos run examples/dependency_review.json --workers 1 --memory-mib 192 \
   --policy adaptive --peer-wait on-demand --events "$out/events.jsonl" > "$out/result.json"
-build/agentos inspect "$out/events.jsonl" lead
+build/relayos inspect "$out/events.jsonl" lead
 ```
 
 在「导入日志」中选择生成的 JSONL。也可在桌面版 Edge 或 Chrome 中点「实时跟随」，选取正在写入的本地文件。浏览器每 500 毫秒读取新增字节，忽略未闭合的行，遇到结束事件自动停止。短工作流可能在选文件前结束，可以直接回放。若系统没有提供文件选择接口，使用静态导入。
 
-守护进程可通过现有的 Unix 套接字和 `agentctl watch` 导出相同格式。先按[使用指南](user-guide.md)启动服务，再运行以下命令。
+守护进程可通过现有的 Unix 套接字和 `relayctl watch` 导出相同格式。先按[使用指南](user-guide.md)启动服务，再运行以下命令。
 
 ```bash
 out=$(mktemp -d build/watch.XXXXXX)
-id=$(build/agentctl submit examples/dependency_review.json --id-only --policy adaptive --workers 1)
-build/agentctl watch "$id" > "$out/live.jsonl"
+id=$(build/relayctl submit examples/dependency_review.json --id-only --policy adaptive --workers 1)
+build/relayctl watch "$id" > "$out/live.jsonl"
 ```
 
 连接中断后，先确认最后一行是完整 JSON，检查并移除可能存在的末尾残行。然后在同一个 shell 中按游标追加。
 
 ```bash
 n=$(tail -n 1 "$out/live.jsonl" | jq -er .seq)
-build/agentctl watch "$id" --after "$n" >> "$out/live.jsonl"
+build/relayctl watch "$id" --after "$n" >> "$out/live.jsonl"
 ```
 
 ## 可核验的事件
@@ -79,5 +79,5 @@ build/agentctl watch "$id" --after "$n" >> "$out/live.jsonl"
 ## 维护和验证
 
 - `make test` 运行 C 测试，有 Node.js 18 及以上时也会测试前端数据、单文件打包与调度定位逻辑。单独执行可用 `make test-console`。
-- 重新采集示例可运行 `node scripts/console-demo.cjs build/agentos`。它会替换 `console/demo.js` 中的九个样本，不会读取个人工作流。采集后重新测试并打包。
+- 重新采集示例可运行 `node scripts/console-demo.cjs build/relayos`。它会替换 `console/demo.js` 中的九个样本，不会读取个人工作流。采集后重新测试并打包。
 - 交互逻辑位于 [app.js](../console/app.js)。[runtime.js](../console/runtime.js) 将同一事件格式用于实时跟随和离线回放。

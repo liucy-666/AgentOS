@@ -1,16 +1,16 @@
 # 推理容量感知与 KV Cache 路由
 
-多个 Agent 调用同一个模型时，后端可能已处理过请求开头的共享上下文。AgentOS 先检查哪台后端接得下新请求，再在负载接近的候选中寻找相同前缀。实际 KV Cache 由模型服务管理。AgentOS 只保存路由所需的元数据，始终把完整输入发送给服务。
+多个 Agent 调用同一个模型时，后端可能已处理过请求开头的共享上下文。RelayOS 先检查哪台后端接得下新请求，再在负载接近的候选中寻找相同前缀。实际 KV Cache 由模型服务管理。RelayOS 只保存路由所需的元数据，始终把完整输入发送给服务。
 
 ## 三组离线对照
 
 ```bash
 make -j2
 for mode in off last on; do
-  build/agentbench inference --kv-routing "$mode" --repeat 10
+  build/relaybench inference --kv-routing "$mode" --repeat 10
 done | tee build/inference.jsonl
-build/agentreport csv build/inference.jsonl > build/inference.csv
-build/agentreport html build/inference.jsonl > build/inference.html
+build/relayreport csv build/inference.jsonl > build/inference.csv
+build/relayreport html build/inference.jsonl > build/inference.html
 ```
 
 [评审样例](../examples/inference_review.json)有三份共享材料 A、B、C。每次请求还带一段不同的私有说明。七个任务按 A1、A2、B1、C1、A3、B2、C2 的顺序运行。任务用 `read_context` 读取上下文并申请 `model` 资源，经过和在线请求相同的准入与路由逻辑。实验使用一个工作槽、两个逻辑后端，每个后端的 KV 预算为 512 tokens。每轮重新建立空的路由历史。
@@ -27,13 +27,13 @@ build/agentreport html build/inference.jsonl > build/inference.html
 
 ## 配置服务
 
-以下示例假设本机两个端口运行同一个模型的不同实例。请按实际后端和容量调整。启动本地运行或守护进程前设置环境变量。通过 `agentctl` 提交工作流时，后端和容量由服务进程统一管理。
+以下示例假设本机两个端口运行同一个模型的不同实例。请按实际后端和容量调整。启动本地运行或守护进程前设置环境变量。通过 `relayctl` 提交工作流时，后端和容量由服务进程统一管理。
 
 ```bash
 export AGENTOS_MODEL_BACKENDS='http://127.0.0.1:8000/v1,http://127.0.0.1:8001/v1'
 export AGENTOS_MODEL_CAPACITY='[{"slots":2,"kv_tokens":8192},{"slots":4,"kv_tokens":16384}]'
 export AGENTOS_KV_ROUTING=on
-build/agentosd --workers 6 --per-workflow-workers 3 --model-slots 6
+build/relayosd --workers 6 --per-workflow-workers 3 --model-slots 6
 ```
 
 - 配置模型名称、可信端点和密钥的方法见[使用指南](user-guide.md#4-模型与工具)。环境变量中的密钥会发给所有已配置地址。显式列表最多 64 项，去除尾部斜杠后不可重复。只有一个默认基础地址时，容量数组也只写一项。
@@ -51,10 +51,10 @@ build/agentosd --workers 6 --per-workflow-workers 3 --model-slots 6
 
 ## 读懂在线结果
 
-在另一个终端运行 `build/agentctl top --once` 或 `build/agentctl status | jq .inference`。后端编号从 0 开始。`active` 是在途请求数，`limit` 是当前并发上限，`slots` 是配置上限。`kv_reserved` 为在途估算总量，后端的真实显存和其他进程占用不在计数范围内。
+在另一个终端运行 `build/relayctl top --once` 或 `build/relayctl status | jq .inference`。后端编号从 0 开始。`active` 是在途请求数，`limit` 是当前并发上限，`slots` 是配置上限。`kv_reserved` 为在途估算总量，后端的真实显存和其他进程占用不在计数范围内。
 
 ```bash
-build/agentctl watch "$id" > build/model-events.jsonl
+build/relayctl watch "$id" > build/model-events.jsonl
 jq -c 'select(.event=="dispatch" and .inference) | {id,dispatch_seq,inference}' build/model-events.jsonl
 jq -c 'select(.event=="model_usage") | {id,dispatch_seq,backend,http_status,ttft_ms,prompt_tokens,cached_tokens}' build/model-events.jsonl
 ```

@@ -6,7 +6,7 @@
 
 ```bash
 out=$(mktemp -d build/schedule.XXXXXX)
-build/agentos run examples/peer_review.json --workers 2 --memory-mib 192 \
+build/relayos run examples/peer_review.json --workers 2 --memory-mib 192 \
   --policy adaptive --memory-pressure 0 --events "$out/pressure.jsonl" > "$out/result.json"
 jq '.counts' "$out/result.json"
 jq -c 'select(.event=="admission" or .event=="peer_yield" or .event=="peer_recv") |
@@ -42,7 +42,7 @@ jq -c 'select(.event=="admission" or .event=="peer_yield" or .event=="peer_recv"
 ```bash
 out=$(mktemp -d build/priority.XXXXXX)
 for mode in off on; do
-  build/agentos run examples/priority_review.json --workers 1 --memory-mib 512 \
+  build/relayos run examples/priority_review.json --workers 1 --memory-mib 512 \
     --policy adaptive --priority-inheritance "$mode" --events "$out/$mode.jsonl" > "$out/$mode.json"
   jq -c 'select(.event=="dispatch") | {id,base_priority,effective_priority,inheritance_path,without_inheritance}' "$out/$mode.jsonl"
 done

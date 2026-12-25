@@ -37,8 +37,8 @@ static char *invoke(int code,const char *const argv[]) {
     assert(out);
     return out;
 }
-#define CTL(rc,...) invoke(rc,(const char *[]){"build/agentctl","--socket",sock,__VA_ARGS__,NULL})
-#define CLI(rc,...) invoke(rc,(const char *[]){"build/agentos",__VA_ARGS__,NULL})
+#define CTL(rc,...) invoke(rc,(const char *[]){"build/relayctl","--socket",sock,__VA_ARGS__,NULL})
+#define CLI(rc,...) invoke(rc,(const char *[]){"build/relayos",__VA_ARGS__,NULL})
 static void test_reports(void) {
     FILE *f=fopen(flow,"w"); assert(f);
     J *row=D("suite",S("retail"),"policy",S("adaptive"),"peer_wait",S("on-demand"),
@@ -47,20 +47,20 @@ static void test_reports(void) {
     print_json(f,row);
     put(row,"trial",N(1)); put(row,"compression",B(false)); print_json(f,row);
     fclose(f);
-    char *out=invoke(0,(const char *[]){"build/agentreport","csv",flow,NULL});
+    char *out=invoke(0,(const char *[]){"build/relayreport","csv",flow,NULL});
     assert(strstr(out,",compression,trial,") && strstr(out,",true,0,") && strstr(out,",false,1,"));
     free(out);
-    out=invoke(0,(const char *[]){"build/agentreport","html",flow,NULL});
+    out=invoke(0,(const char *[]){"build/relayreport","html",flow,NULL});
     assert(strstr(out,"<td>true</td><td>0</td>") && strstr(out,"<td>false</td><td>1</td>"));
     free(out);
     f=fopen(flow,"w"); assert(f);
     put(row,"trial",N(-1)); print_json(f,row); drop(row); fclose(f);
-    free(invoke(1,(const char *[]){"build/agentreport","csv",flow,NULL}));
+    free(invoke(1,(const char *[]){"build/relayreport","csv",flow,NULL}));
 }
 static void start_service(void) {
     daemon_pid=fork(); assert(daemon_pid>=0);
     if (!daemon_pid) {
-        execl("build/agentosd","agentosd","--socket",sock,"--database",db,"--workers","2",(char *)NULL);
+        execl("build/relayosd","relayosd","--socket",sock,"--database",db,"--workers","2",(char *)NULL);
         _exit(127);
     }
     for (int i=0;i<300 && access(sock,F_OK);i++) delay_ms(10);

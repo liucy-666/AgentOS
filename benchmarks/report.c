@@ -47,17 +47,19 @@ static void row(J *r,bool html) {
     puts(html?"</tr>":"");
 }
 int main(int argc,char **argv) {
+    const char *usage="relayreport csv|html RESULTS.jsonl";
+    if (argc==2 && EQ(argv[1],"--help")) { puts(usage); return 0; }
     if (argc!=3 || !one_of(argv[1],"csv html")) {
-        fputs("usage: agentreport csv|html RESULTS.jsonl\n",stderr); return 2;
+        fprintf(stderr,"usage: %s\n",usage); return 2;
     }
     bool html=EQ(argv[1],"html");
     FILE *f=EQ(argv[2],"-")?stdin:fopen(argv[2],"r");
     if (!f) return 2;
-    if (html) puts("<!doctype html><meta charset=utf-8><title>AgentOS C</title>"
+    if (html) puts("<!doctype html><meta charset=utf-8><title>RelayOS C</title>"
         "<style>body{font:15px system-ui;color:#162e46;margin:2rem}table{border-collapse:collapse}"
         "td,th{text-align:right;padding:.6rem}th{background:#174252;color:white;position:sticky;top:0}"
         "tr:nth-child(odd){background:#eef6f8}td:first-child{text-align:left;font-weight:bold}</style>"
-        "<h1>AgentOS C</h1><p>Latency in milliseconds. Throughput in completed workflows per second. "
+        "<h1>RelayOS C</h1><p>Latency in milliseconds. Throughput in completed workflows per second. "
         "Retail matching_states counts matching final state projections separately from successful replay.</p><table>");
     row(NULL,html);
     char line[16384]; int count=0;

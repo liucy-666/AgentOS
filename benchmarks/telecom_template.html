@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentOS · Telecom 资源对照实验</title>
+<title>RelayOS · Telecom 资源对照实验</title>
 <style>
 :root{--ink:#142a37;--soft:#506573;--line:#dae2e6;--teal:#08766b;--blue:#486fa9;--bad:#aa421d}
 *{box-sizing:border-box}
@@ -90,7 +90,7 @@ a{color:var(--teal)}
   <section class="pad">
     <details><summary>实验口径与可比范围</summary>
       <p>英文 Telecom 固定题集。双方调用真实工具，传递更新后的设备和运营商数据库。按官方参考顺序执行动作，额外查询设备状态及账户。核对逐步返回值摘要、终态、调用次数和环境断言。未重新推理，不计官方答题得分。</p>
-      <p>所有配置整组限制 2 核、禁用交换、最多 256 个进程或线程。每个工具回合使用相同 bubblewrap 沙箱。AgentOS 使用按需让出，其他框架按自身机制异步等待。AIOS 每个名额对应一个共享队列的工具消费者，只测工具调度组件。</p>
+      <p>所有配置整组限制 2 核、禁用交换、最多 256 个进程或线程。每个工具回合使用相同 bubblewrap 沙箱。RelayOS 使用按需让出，其他框架按自身机制异步等待。AIOS 每个名额对应一个共享队列的工具消费者，只测工具调度组件。</p>
       <p>进入并发窗口后开始计时，包括内部排队，排除框架初始化。每题运行超时 30 秒。选择时限只改变按时交付统计。成功延迟按最近秩计算。内存包含启动阶段与 cgroup 计入的文件缓存，单次峰值受缓存状态影响。</p>
     </details>
   </section>
@@ -99,11 +99,11 @@ a{color:var(--teal)}
 <script>
 const data=/*DATA*/;
 const $=id=>document.getElementById(id);
-const names={linux:"Linux 直接执行",langgraph:"LangGraph",autogen:"AutoGen Core",crewai:"CrewAI Flow","aios-fifo":"AIOS FIFO 工具","aios-rr":"AIOS RR 工具",agentos:"AgentOS","agentos-always":"每次让出","agentos-pair":"按序整组进入","agentos-single":"按序每题一个名额"};
+const names={linux:"Linux 直接执行",langgraph:"LangGraph",autogen:"AutoGen Core",crewai:"CrewAI Flow","aios-fifo":"AIOS FIFO 工具","aios-rr":"AIOS RR 工具",agentos:"RelayOS","agentos-always":"每次让出","agentos-pair":"按序整组进入","agentos-single":"按序每题一个名额"};
 const adaptive=data.engines.includes("agentos-adaptive"), primary=adaptive?"agentos-adaptive":"agentos";
 if(adaptive){
-  names.agentos="原版 AgentOS";
-  names[primary]="自适应 AgentOS";
+  names.agentos="原版 RelayOS";
+  names[primary]="自适应 RelayOS";
   names["agentos-adaptive-restart"]="自适应 · 重启收信";
   $("heading").textContent="自适应调度如何改变吞吐与尾延迟？";
   $("adaptive").hidden=false;

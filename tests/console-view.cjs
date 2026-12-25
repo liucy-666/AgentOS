@@ -23,7 +23,7 @@ const context=vm.createContext({
     window:{addEventListener(){}},
     Option:function(title,value){this.value=value;this.text=title;},clearInterval(){}
 });
-const html=read("build/AgentOS-Console.html");
+const html=read("build/RelayOS-Console.html");
 assert(!/<script [^>]*src=|<link [^>]*stylesheet/.test(html));
 const files=["runtime.js","demo.js","app.js"];
 const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];

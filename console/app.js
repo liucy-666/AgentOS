@@ -503,7 +503,7 @@ $("download").onclick=()=>{
     const text=rows.map(({time,...e})=>JSON.stringify(e)).join("\n")+"\n";
     const link=document.createElement("a");
     const url=URL.createObjectURL(new Blob([text],{type:"application/x-ndjson"}));
-    link.download="agentos-summary.jsonl"; link.href=url;link.click();
+    link.download="relayos-summary.jsonl"; link.href=url;link.click();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
 $("guide").querySelector("button").title="关闭";

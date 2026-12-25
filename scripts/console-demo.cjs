@@ -4,7 +4,7 @@ const {spawnSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
-const binary = path.resolve(process.argv[2] || path.join(root, "build/agentos"));
+const binary = path.resolve(process.argv[2] || path.join(root, "build/relayos"));
 const Trace=require("../console/runtime.js");
 const cases = [
     ["多层依赖评审", "dependency_review", 1, "on-demand", 0],

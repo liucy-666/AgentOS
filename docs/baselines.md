@@ -1,18 +1,18 @@
 # C 版基准与复现
 
-从仓库根目录运行 `make -j2`。`build/agentbench` 每次在标准输出写一行 JSON，诊断信息写到标准错误。`build/agentreport` 校验结果后导出 CSV 或 HTML。用 `compression` 区分压缩配置，用 `trial` 区分 Retail 轮次。保留原始 JSONL，便于追查参数和分轮结果。
+从仓库根目录运行 `make -j2`。`build/relaybench` 每次在标准输出写一行 JSON，诊断信息写到标准错误。`build/relayreport` 校验结果后导出 CSV 或 HTML。用 `compression` 区分压缩配置，用 `trial` 区分 Retail 轮次。保留原始 JSONL，便于追查参数和分轮结果。
 
 ## 离线基准
 
 ```bash
 make bench
 out=$(mktemp -d build/bench.XXXXXX)
-build/agentbench context --repeat 3 > "$out/results.jsonl"
-build/agentbench context --repeat 3 --no-compression >> "$out/results.jsonl"
-build/agentbench peer --workers 1 --memory-mib 96 --repeat 4 >> "$out/results.jsonl"
-build/agentbench workflow --file examples/team_review.json --concurrency 2 >> "$out/results.jsonl"
-build/agentreport csv "$out/results.jsonl" > "$out/summary.csv"
-build/agentreport html "$out/results.jsonl" > "$out/summary.html"
+build/relaybench context --repeat 3 > "$out/results.jsonl"
+build/relaybench context --repeat 3 --no-compression >> "$out/results.jsonl"
+build/relaybench peer --workers 1 --memory-mib 96 --repeat 4 >> "$out/results.jsonl"
+build/relaybench workflow --file examples/team_review.json --concurrency 2 >> "$out/results.jsonl"
+build/relayreport csv "$out/results.jsonl" > "$out/summary.csv"
+build/relayreport html "$out/results.jsonl" > "$out/summary.html"
 ```
 
 | 子命令 | 工作负载 | 重点观察 |
@@ -30,7 +30,7 @@ build/agentreport html "$out/results.jsonl" > "$out/summary.html"
 
 ## 推理路由对照
 
-`build/agentbench inference --kv-routing on --repeat 10` 执行 10 轮相互独立的离线回放。切换为 `off` 和 `last` 比较纯负载均衡与只查看上次前缀。三个模式使用统一的近期历史窗口统计匹配。详见[实验步骤、统计口径和预期结果](inference.md)。
+`build/relaybench inference --kv-routing on --repeat 10` 执行 10 轮相互独立的离线回放。切换为 `off` 和 `last` 比较纯负载均衡与只查看上次前缀。三个模式使用统一的近期历史窗口统计匹配。详见[实验步骤、统计口径和预期结果](inference.md)。
 
 ## 单槽优先级对照
 
@@ -39,10 +39,10 @@ build/agentreport html "$out/results.jsonl" > "$out/summary.html"
 ```bash
 out=$(mktemp -d build/priority-bench.XXXXXX)
 for mode in off on; do
-  build/agentbench priority --priority-inheritance "$mode" --repeat 10
+  build/relaybench priority --priority-inheritance "$mode" --repeat 10
 done | tee "$out/priority.jsonl"
-build/agentreport csv "$out/priority.jsonl" > "$out/priority.csv"
-build/agentreport html "$out/priority.jsonl" > "$out/priority.html"
+build/relayreport csv "$out/priority.jsonl" > "$out/priority.csv"
+build/relayreport html "$out/priority.jsonl" > "$out/priority.html"
 ```
 
 | 指标 | 统计口径 |
@@ -60,7 +60,7 @@ build/agentreport html "$out/priority.jsonl" > "$out/priority.html"
 
 ### 一次实测
 
-[提交 634f815 的 Ubuntu 24.04 验收](https://github.com/liucy-666/AgentOS/actions/runs/51550740316)使用上述默认配置，各跑十次。下表和[完整 CSV](priority-634f815.csv)来自该次验收日志中的两行汇总，CSV 由 `agentreport` 转换。
+[提交 634f815 的 Ubuntu 24.04 验收](https://github.com/liucy-666/AgentOS/actions/runs/51550740316)使用上述默认配置，各跑十次。下表和[完整 CSV](priority-634f815.csv)来自该次验收日志中的两行汇总，CSV 由 `relayreport` 转换。
 
 | 优先级继承 | 完成数 | 直接交接 | 插入调度总数 | 组长等待 P50 / P95 | 整体耗时 P50 / P95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -82,9 +82,9 @@ bash scripts/compare-adaptive.sh build/adaptive-run
 [下载脚本](../scripts/fetch-traces.sh)只获取 JSON，固定 [τ²-bench](https://github.com/sierra-research/tau2-bench/tree/9daa383b5fe51615248e320759c86a9e100ba5fa) 和 [τ-bench](https://github.com/sierra-research/tau-bench/tree/59a200c6d575d595120f1cb70fea53cef0632f6b) 的版本。每个文件都用 `git hash-object --no-filters` 比对预期 Git 对象 ID。默认缓存为 `build/data`，已有文件不匹配时停止。离线复跑可把校验过的缓存作为 `--data DIR` 传入。
 
 ```bash
-build/agentbench telecom --data build/data --workers 1 --concurrency 4
-build/agentbench retail --data build/data --trial 0 --concurrency 2
-build/agentbench retail --data build/data --trial 1 --concurrency 2
+build/relaybench telecom --data build/data --workers 1 --concurrency 4
+build/relaybench retail --data build/data --trial 0 --concurrency 2
+build/relaybench retail --data build/data --trial 1 --concurrency 2
 ```
 
 | 数据集 | 单轮完成数 | 调用数 | 正确性检查 |

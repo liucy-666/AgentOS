@@ -292,7 +292,7 @@ cleanup:
 }
 int main(int argc,char **argv) {
     if (argc<2 || EQ(argv[1],"--help")) {
-        puts("agentbench context|peer|priority|inference|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
+        puts("relaybench context|peer|priority|inference|pressure|repair|repository|workflow|telecom|retail [--file FILE]\n"
              "  [--data DIR] [--trial N] [--workers N] [--memory-mib N] [--policy fifo|aware|adaptive]\n"
              "  [--kv-routing off|last|on] [--priority-inheritance on|off] [--peer-wait block|always|on-demand] [--repeat N] [--concurrency N] [--no-compression]");
         return argc<2?2:0;

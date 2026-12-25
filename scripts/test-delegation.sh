@@ -11,7 +11,7 @@ bash scripts/check-cgroup.sh "$root"
 echo "PASS cgroup membership, cpu throttling, memory budget and cleanup"
 if bwrap --unshare-all --unshare-user --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 -- /usr/bin/true; then
   jq -n --arg dir "$PWD/build" '{context:["File: example\nHello\nHELLO\n"],tasks:[{id:"check",op:"tool",memory_mib:192,timeout:20,args:{workspace:$dir,argv:["./text-review","--worker","duplicates"]}}]}' |
-    build/agentos run - | jq -e '.states.check.result.duplicates == [[1,2]]'
+    build/relayos run - | jq -e '.states.check.result.duplicates == [[1,2]]'
   echo "PASS isolated JSON tool in bubblewrap"
 else
   echo "Unprivileged namespaces unavailable on this runner. Sandbox test skipped."

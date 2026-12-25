@@ -388,7 +388,7 @@ static bool systemd_root(char *dir) {
     char *raw=read_path("/proc/self/cgroup",4096);
     if (!raw || strncmp(raw,"0::/",4) || strstr(raw,"..")) { free(raw); return false; }
     raw[strcspn(raw,"\n")]=0;
-    if (!EQ(strrchr(raw,'/'),"/agentos.service")) { free(raw); return false; }
+    if (!EQ(strrchr(raw,'/'),"/relayos.service")) { free(raw); return false; }
     snprintf(dir,PATH_MAX,"/sys/fs/cgroup%s",raw+3); free(raw);
     char path[PATH_MAX+40];
     snprintf(path,sizeof path,"%s/daemon",dir);
@@ -457,7 +457,7 @@ int daemon_cli(int argc,char **argv) {
     for (int i=1;i<argc;i++) {
         const char *k=argv[i];
         if (EQ(k,"--help")) {
-            puts("agentosd [--socket PATH] [--database PATH] [--workers N] [--per-workflow-workers N] [--model-slots N]\n"
+            puts("relayosd [--socket PATH] [--database PATH] [--workers N] [--per-workflow-workers N] [--model-slots N]\n"
                  "  [--memory-mib N] [--memory-pressure PERCENT] [--no-compression] [--cgroup-root PATH | --systemd]");
             rc=0; goto end;
         } else if (EQ(k,"--no-compression")) put(o,"no_compression",B(true));
@@ -497,7 +497,7 @@ int daemon_cli(int argc,char **argv) {
             "CREATE TABLE IF NOT EXISTS events(id TEXT,seq INTEGER,data TEXT NOT NULL,PRIMARY KEY(id,seq));")) goto end;
     listener=unix_socket(sock,true);
     if (listener<0 || chmod(sock,0600)) { perror(sock); goto end; }
-    printf("agentosd listening on %s\n",sock); fflush(stdout);
+    printf("relayosd listening on %s\n",sock); fflush(stdout);
     rc=serve(s,listener);
 end:
     for (int i=0;i<MAX_JOBS;i++) if (s->jobs[i]) remove_job(s,i);
@@ -506,6 +506,6 @@ end:
     if (lock1>=0) close(lock1);
     if (lock2>=0) close(lock2);
     drop(o); free(db); free(sock); pool_free(&s->pool);
-    if (rc) fprintf(stderr,"agentosd: startup or persistence error\n");
+    if (rc) fprintf(stderr,"relayosd: startup or persistence error\n");
     return rc;
 }

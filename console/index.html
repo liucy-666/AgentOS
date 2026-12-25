@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
-<title>AgentOS · 运行时控制台</title>
+<title>RelayOS · 运行时控制台</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="runtime.js"></script>
 <script defer src="demo.js"></script>
@@ -16,7 +16,7 @@
         <path fill="#063f46" d="M1 23 17 14 33 23 17 32Z"/>
         <path fill="#08a68b" stroke="white" stroke-width="1.6" d="M1 16 17 7 33 16 17 25Z"/>
         <path fill="#2bd7ae" stroke="white" stroke-width="1.6" d="M1 9 17 0 33 9 17 18Z"/>
-    </svg>AgentOS <span>运行时控制台</span></div>
+    </svg>RelayOS <span>运行时控制台</span></div>
     <div class="actions">
         <span id="source" class="source">本地回放</span>
         <button id="import" data-icon="folder">导入日志</button>
@@ -92,7 +92,7 @@
         </table></div>
         <div id="pages"></div>
     </section>
-    <footer><span>AgentOS · C11 Runtime</span><span id="fileInfo"></span></footer>
+    <footer><span>RelayOS · C11 Runtime</span><span id="fileInfo"></span></footer>
 </main>
 <dialog id="guide">
     <form method="dialog"><button class="plain" aria-label="关闭" data-icon="close"></button></form>
@@ -102,11 +102,11 @@
     <p>选择场景后，先点「定位决策」，再逐条播放。比较单槽、双槽和阻塞策略时，留意取数任务何时获得工作槽。播放速度按事件条数计算，时间线保留记录中的实际耗时。</p>
     <h3>本地运行</h3>
     <p>在 Linux 仓库根目录编译后，选用新的日志路径。导入完成的日志，或在运行过程中选择「实时跟随」。</p>
-    <pre>build/agentos run examples/dependency_review.json \
+    <pre>build/relayos run examples/dependency_review.json \
   --workers 1 --policy adaptive \
   --events build/review.jsonl</pre>
     <h3>跟随守护进程</h3>
-    <pre>build/agentctl watch "$id" &gt; build/live.jsonl</pre>
+    <pre>build/relayctl watch "$id" &gt; build/live.jsonl</pre>
     <p>用桌面版 Edge 或 Chrome 选择实际写入的文件，页面每 0.5 秒检查新行。中断后可用 <code>watch "$id" --after N</code> 追加到同一文件，N 为最后的完整事件序号。浏览器不支持跟随时仍能导入静态日志。</p>
     <p>每个日志只含一个工作流，最多 32 MiB 或 10 万条事件。重启后按序号衔接计时段，时间轴不包含服务停机时间。页面不发起网络请求，摘要和界面不展示提示词、结果正文与凭据。</p>
 </dialog>

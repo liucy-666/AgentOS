@@ -24,7 +24,11 @@ jobs:
           test -z "$(git ls-files '*.py' '*.pyc' '*.ipynb' 'pyproject.toml' 'setup.cfg')"
           for f in scripts/*.sh; do bash -n "$f"; done
           make install DESTDIR="$RUNNER_TEMP/install"
-          "$RUNNER_TEMP/install/usr/local/bin/agentos" doctor
+          bin="$RUNNER_TEMP/install/usr/local/bin"
+          for cmd in relayos relayosd relayctl relaybench relayreport; do
+            "$bin/$cmd" --help | grep -q "^$cmd "
+          done
+          "$bin/relayos" doctor
       - name: Verify delegated Linux limits
         run: |
           if test -d /run/systemd/system; then

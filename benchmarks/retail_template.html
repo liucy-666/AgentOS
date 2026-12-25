@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AgentOS 实测 · τ-bench Retail</title>
+<title>RelayOS 实测 · τ-bench Retail</title>
 <style>
 :root{--ink:#0d2936;--muted:#526775;--bg:#f5f7f5;--line:#d5dedc;--teal:#007662;--orange:#b95218;--light:#e4f3ed}
 *{box-sizing:border-box}
@@ -54,7 +54,7 @@ footer{font-size:13px;color:var(--muted)}.warn{color:#964613}
 @media print{section{break-inside:avoid}body{background:white}.plotline{min-height:30px}main{width:100%}}
 </style></head>
 <body><main>
-<header><div class="brand">AgentOS</div><small>系统评测　/　τ-bench Retail · trial 0</small><span class="tag">离线实测　115 个任务</span></header>
+<header><div class="brand">RelayOS</div><small>系统评测　/　τ-bench Retail · trial 0</small><span class="tag">离线实测　115 个任务</span></header>
 <h1>一个 Worker 能否跑完双向协作？</h1>
 <p>同一条零售轨迹先由执行方重放，再由审核方核对数据库并回传结果。两方共享固定资源，等待策略决定谁占用 Worker。</p>
 <section><div class="row"><h2><span class="num">01</span>等待策略与交付</h2>
@@ -83,13 +83,13 @@ footer{font-size:13px;color:var(--muted)}.warn{color:#964613}
 <details open><summary>怎样读这些数字</summary><p class="note" id="scope"></p>
 <p class="note">仅回放公开的历史调用，没有重新调用模型。P95 为这一次运行中成功任务按耗时排序后的第 95 百分位。各平台分别比较，各面板的绝对值不能直接相减。</p></details>
 </section>
-<footer>AgentOS · <a href="https://github.com/sierra-research/tau-bench">τ-bench 官方数据</a>　·　基础数据已嵌入本页，无需网络或模型密钥。</footer>
+<footer>RelayOS · <a href="https://github.com/sierra-research/tau-bench">τ-bench 官方数据</a>　·　基础数据已嵌入本页，无需网络或模型密钥。</footer>
 </main>
 <script>
 const data=/*RESULTS*/;
 const $=id=>document.getElementById(id), fmt=(n,k=1)=>n==null?"—":n.toFixed(k);
 const ms=n=>n==null?"—":fmt(n)+" ms";
-const names={"linux":"Linux 直接执行","langgraph":"LangGraph","autogen":"AutoGen Core","crewai":"CrewAI Flow","aios-fifo":"AIOS FIFO","aios-rr":"AIOS RR","agentos":"AgentOS"};
+const names={"linux":"Linux 直接执行","langgraph":"LangGraph","autogen":"AutoGen Core","crewai":"CrewAI Flow","aios-fifo":"AIOS FIFO","aios-rr":"AIOS RR","agentos":"RelayOS"};
 const modes={"block":"阻塞等待","always":"每次让出","on-demand":"按需让出"};
 const row=(a,focus=false)=>'<tr class="'+(focus?'highlight':'')+'">'+a.map((v,i)=>'<td data-title="'+(a.length===6?["","结果一致","成功 P95","失败 P95","启动次数¹","切换耗时¹"][i]:"")+'">'+v+'</td>').join('')+'</tr>';
 const get=(name,n)=>data.runs.find(r=>r.engine===name&&r.slots===n);
@@ -112,7 +112,7 @@ function plot(){
  }
  $("plot").innerHTML=html;
  const direct=get("linux",2).throughput, os=get("agentos",2).throughput, fifo=get("aios-fifo",2).throughput;
- $("reading").textContent=({throughput:"双并发下，每秒交付的工作流数分别为 Linux 直接执行 "+fmt(direct,2)+"、AgentOS "+fmt(os,2)+"、AIOS 单工具队列 FIFO "+fmt(fifo,2)+"。",p95_ms:"AgentOS 为每个角色启动独立进程。双并发时，AIOS 工具队列仍由单线程逐项执行。",p99_ms:"每组仅 115 条轨迹，P99 由第二慢的观测决定，容易受首次调用影响。",memory_peak_mib:"统计整个 cgroup 的 memory.peak，包含框架初始化、执行进程和计入该组的文件缓存。"})[key];
+ $("reading").textContent=({throughput:"双并发下，每秒交付的工作流数分别为 Linux 直接执行 "+fmt(direct,2)+"、RelayOS "+fmt(os,2)+"、AIOS 单工具队列 FIFO "+fmt(fifo,2)+"。",p95_ms:"RelayOS 为每个角色启动独立进程。双并发时，AIOS 工具队列仍由单线程逐项执行。",p99_ms:"每组仅 115 条轨迹，P99 由第二慢的观测决定，容易受首次调用影响。",memory_peak_mib:"统计整个 cgroup 的 memory.peak，包含框架初始化、执行进程和计入该组的文件缓存。"})[key];
 }
 function task(){
  const i=+$("task").value;
@@ -120,7 +120,7 @@ function task(){
  $("latencies").innerHTML=Object.keys(names).map(k=>row([names[k],...[1,2].map(n=>fmt(get(k,n).latencies[i]))],k==="agentos")).join("");
  $("examples").innerHTML=Object.keys(modes).map(k=>row([modes[k],...[1,2].map(n=>{const [time,launches,ok]=policy(k,n).timings[i];return (ok?"完成":'<span class="warn">失败</span>')+" · "+ms(time)+" · "+launches+" 次"})],k==="on-demand")).join("");
 }
-$("cfs").textContent="Linux 直接执行和 AgentOS 各交付 115 份一致结果，吞吐分别为 "+data.cfs.map(v=>fmt(v[0],2)).join(" 和 ")+" 个工作流/秒，成功 P95 分别为 "+data.cfs.map(v=>ms(v[1])).join(" 和 ")+"。";
+$("cfs").textContent="Linux 直接执行和 RelayOS 各交付 115 份一致结果，吞吐分别为 "+data.cfs.map(v=>fmt(v[0],2)).join(" 和 ")+" 个工作流/秒，成功 P95 分别为 "+data.cfs.map(v=>ms(v[1])).join(" 和 ")+"。";
 $("scope").textContent="每条路径执行相同的历史工具调用。共 "+data.calls.reduce((a,b)=>a+b,0)+" 次，其中 "+data.observations+" 次输出与历史记录逐字节一致。"+data.matches+" 条重放轨迹达到参考数据库终态。交付一致性与模型解题正确率是两个指标。";
 for(const b of $('workers').children)b.onclick=()=>drawPeer(+b.dataset.n);
 for(let i=0;i<data.calls.length;i++)$("task").add(new Option("#"+String(i).padStart(3,"0"),i));

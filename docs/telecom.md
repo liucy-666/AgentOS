@@ -7,7 +7,7 @@
 ```bash
 make -j2
 bash scripts/fetch-traces.sh
-build/agentbench telecom --workers 1 --memory-mib 512 --policy adaptive --concurrency 4
+build/relaybench telecom --workers 1 --memory-mib 512 --policy adaptive --concurrency 4
 ```
 
 缓存中的 `telecom.json` 来自 [τ²-bench 英文任务](https://github.com/sierra-research/tau2-bench/blob/9daa383b5fe51615248e320759c86a9e100ba5fa/data/tau2/multilingual/en/telecom_tasks_en.json)。[下载脚本](../scripts/fetch-traces.sh)按固定 Git 对象 ID 校验输入。

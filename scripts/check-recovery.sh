@@ -15,9 +15,9 @@ finish() {
   rmdir "$tmp"
 }
 trap finish EXIT
-ctl() { build/agentctl --socket "$tmp/control" "$@"; }
+ctl() { build/relayctl --socket "$tmp/control" "$@"; }
 start() {
-  build/agentosd --socket "$tmp/control" --database "$tmp/db" --workers 2 >> "$tmp/log" 2>&1 &
+  build/relayosd --socket "$tmp/control" --database "$tmp/db" --workers 2 >> "$tmp/log" 2>&1 &
   pid=$!
   for ((n=0; n<120; n++)); do
     if ctl status >/dev/null 2>&1; then return; fi

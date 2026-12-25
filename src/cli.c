@@ -145,11 +145,11 @@ bool launch_option(J *o,const char *key,const char *value) {
     return true;
 }
 static void usage(void) {
-    puts("agentos run WORKFLOW | goal TEXT [--context-file FILE ...] [--tools FILE] [--timeout N]\n"
+    puts("relayos run WORKFLOW | goal TEXT [--context-file FILE ...] [--tools FILE] [--timeout N]\n"
          "  --workers N --memory-mib N --model-slots N --policy fifo|aware|adaptive --priority-inheritance on|off\n"
          "  --peer-wait block|always|on-demand --yield-on-receive --memory-pressure PERCENT\n"
          "  --cgroup-root PATH --events NEW_FILE --live --no-compression --token-budget N --wall-seconds N\n"
-         "agentos doctor | ps LOG | pstree LOG | context LOG | inspect LOG ID");
+         "relayos doctor | ps LOG | pstree LOG | context LOG | inspect LOG ID");
 }
 int run_cli(int argc,char **argv) {
     if (argc<2 || EQ(argv[1],"--help")) { usage(); return argc<2?2:0; }
@@ -208,7 +208,7 @@ int run_cli(int argc,char **argv) {
     else print_json(stdout,report);
     drop(report); free_run(&r); pool_free(&p);
 bad:
-    if (rc==2) fprintf(stderr,"agentos: %s\n",*e?e:"invalid command options");
+    if (rc==2) fprintf(stderr,"relayos: %s\n",*e?e:"invalid command options");
     if (log) fclose(log);
     drop(wf); drop(files); drop(o);
     return rc;

@@ -17,6 +17,6 @@ html=html.replace(/<script defer src="([a-z]+\.js)"><\/script>/g,(_,file)=>{
 if (scripts.length!==3) throw Error("unexpected console layout");
 html=html.replace("script-src 'self'", "script-src "+hashes.join(" ")).replace("</body>",()=>scripts.join("\n")+"\n</body>");
 fs.mkdirSync(path.join(root,"build"),{recursive:true});
-const target=path.join(root,"build","AgentOS-Console.html");
+const target=path.join(root,"build","RelayOS-Console.html");
 fs.writeFileSync(target,html);
 console.log(target);

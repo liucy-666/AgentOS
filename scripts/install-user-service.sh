@@ -6,20 +6,20 @@ case "${1:-}" in
   '') options='' ;;
   *) echo 'usage: bash scripts/install-user-service.sh [--sandbox]' >&2; exit 2 ;;
 esac
-bin=$(command -v agentosd) || { echo 'Run make install and add its bin directory to PATH first.' >&2; exit 2; }
+bin=$(command -v relayosd) || { echo 'Run make install and add its bin directory to PATH first.' >&2; exit 2; }
 [[ "$bin" =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo 'Use an absolute executable path without shell metacharacters.' >&2; exit 2; }
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$dir"
-file="$dir/agentos.service"
+file="$dir/relayos.service"
 if [[ -e "$file" || -L "$file" ]]; then
-  echo "Refusing to overwrite $file. Use systemctl --user edit agentos.service to customize." >&2
+  echo "Refusing to overwrite $file. Use systemctl --user edit relayos.service to customize." >&2
   exit 2
 fi
 umask 077
 set -C
 cat > "$file" <<EOF
 [Unit]
-Description=AgentOS user runtime
+Description=RelayOS user runtime
 
 [Service]
 Type=simple
@@ -33,5 +33,5 @@ UMask=0077
 WantedBy=default.target
 EOF
 systemctl --user daemon-reload
-systemctl --user enable --now agentos.service
-systemctl --user status --no-pager agentos.service
+systemctl --user enable --now relayos.service
+systemctl --user status --no-pager relayos.service

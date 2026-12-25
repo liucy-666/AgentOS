@@ -10,12 +10,12 @@ static int emit_event(const char *line,void *user) {
 static J *request(agentos_client *client,J *q,int timeout) {
     J *reply=client_exchange(client,q,timeout,emit_event,stdout);
     if (!reply && timeout>0 && agentos_timed_out(client)) return D("timed_out",B(true));
-    if (!reply) fprintf(stderr,"agentctl: %s\n",agentos_error(client));
+    if (!reply) fprintf(stderr,"relayctl: %s\n",agentos_error(client));
     return reply;
 }
 static void top_table(J *reply) {
     J *s=get(reply,"status"), *a=get(s,"adaptive");
-    printf("AgentOS   workers %.0f/%.0f   reserved %.0f/%.0f MiB   workflows %.0f\n",
+    printf("RelayOS   workers %.0f/%.0f   reserved %.0f/%.0f MiB   workflows %.0f\n",
         number(s,"busy_workers",0),number(s,"workers",0),number(s,"reserved_mib",0),
         number(s,"memory_mib",0),number(s,"active_workflows",0));
     if (isobj(a)) {
@@ -82,7 +82,7 @@ int client_cli(int argc,char **argv) {
     if (i+1<argc && EQ(argv[i],"--socket")) { path=argv[i+1]; i+=2; }
     const char *op=i<argc?argv[i++]:"--help";
     if (EQ(op,"--help")) {
-        puts("agentctl [--socket PATH] status | top [--once] [--json] | ps [ID] | submit FILE [--id-only] | run FILE | validate FILE\n"
+        puts("relayctl [--socket PATH] status | top [--once] [--json] | ps [ID] | submit FILE [--id-only] | run FILE | validate FILE\n"
              "  submit, run and validate accept --policy adaptive --priority-inheritance on|off\n"
              "  goal TEXT [--context-file FILE] [--tools FILE] | check DIR [--tests RELDIR] | wait ID [--timeout N] | result ID | cancel ID\n"
              "  watch ID [--after N] | pstree ID | inspect|pause|resume|kill ID TASK | reprioritize ID TASK PRIORITY");
@@ -126,7 +126,7 @@ int client_cli(int argc,char **argv) {
     if (submit) {
         J *wf=EQ(op,"goal")?make_goal(arg,files,manifest,(int)number(q,"timeout",90),e):
             EQ(op,"check")?checks(arg,tests,e):load(arg);
-        if (!wf) { fprintf(stderr,"agentctl: %s\n",*e?e:"invalid workflow"); goto done; }
+        if (!wf) { fprintf(stderr,"relayctl: %s\n",*e?e:"invalid workflow"); goto done; }
         put(q,"workflow",wf);
     }
     do {
@@ -156,7 +156,7 @@ int client_cli(int argc,char **argv) {
         rc=EQ(status,"SUCCEEDED")?0:one_of(status,"FAILED CANCELLED")?1:3;
     }
 done:
-    if (rc==2 && !reply) fprintf(stderr,"agentctl: request failed, see agentctl --help\n");
+    if (rc==2 && !reply) fprintf(stderr,"relayctl: request failed, see relayctl --help\n");
     drop(q); drop(files); drop(reply); agentos_client_free(client);
     return rc;
 }
