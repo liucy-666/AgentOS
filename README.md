@@ -189,11 +189,15 @@ build/relayctl status | jq '.system'
 3. **检查释放前后的运行条件**：对找到的已就绪前置任务，基于同一时刻的资源占用状态检查两次——先看当前能不能运行，再看扣掉等待者占用的资源后能不能运行。只有当候选任务当前无法运行、且释放资源后就能运行时，`on-demand` 才保存进度并让位。
 4. **再次检查与继续运行**：[调度器](./src/runtime.c)在实际发放资源时再次校验容量；匹配消息到达后，原等待任务从已保存的进度处继续执行。
 
-**判定条件**：记任务依赖边与消息等待边共同构成有向图 $G = (V, E_{\mathrm{dag}} \cup E_{\mathrm{msg}})$，从等待者 $w$ 的可能回信集合 $S(w)$ 出发，沿未完成依赖边 $E_{\mathrm{dag}}$ 逐层查找到的前置任务集合记为 $\mathcal{P}(w)$；记当前资源池占用状态为 $\mathbf{R}$、等待者 $w$ 占用的资源为 $\mathbf{r}_w$，只读资源检查函数为 $\Phi(u;\,\mathbf{R}) \in \{0,1\}$（满足条件取 1，否则取 0）。按需让位的触发条件为：
+**判定条件**：记任务依赖边与消息等待边共同构成有向图 $`G = (V, E_{\mathrm{dag}} \cup E_{\mathrm{msg}})`$，从等待者 $`w`$ 的可能回信集合 $`S(w)`$ 出发，沿未完成依赖边 $`E_{\mathrm{dag}}`$ 逐层查找到的前置任务集合记为 $`\mathcal{P}(w)`$；记当前资源池占用状态为 $`\mathbf{R}`$、等待者 $`w`$ 占用的资源为 $`\mathbf{r}_w`$，只读资源检查函数为 $`\Phi(u;\,\mathbf{R}) \in \{0,1\}`$（满足条件取 1，否则取 0）。按需让位的触发条件为：
 
-$$\mathrm{Yield}(w) \iff \exists\, u \in \mathcal{P}(w) \cap V_{\mathrm{READY}} \;\text{ s.t. }\; \neg\Phi(u;\,\mathbf{R}) \;\land\; \Phi(u;\,\mathbf{R} - \mathbf{r}_w)$$
+```math
+\mathrm{Yield}(w) \iff
+\exists\, u \in \mathcal{P}(w) \cap V_{\mathrm{READY}} \;\text{ s.t. }\; \neg\Phi(u;\,\mathbf{R})
+  \;\land\; \Phi(u;\,\mathbf{R} - \mathbf{r}_w)
+```
 
-这一条件保证只有释放 $\mathbf{r}_w$ 确实能让至少一个就绪前置任务从无法运行变为可以运行时才让位，避免资源充足时的无效切换。如果任务本身形成了互相等待的死循环，释放槽位也无法产生新消息，此时仍按接收超时结束；多方通道应尽量明确指定发送者以减少无关候选。
+这一条件保证只有释放 $`\mathbf{r}_w`$ 确实能让至少一个就绪前置任务从无法运行变为可以运行时才让位，避免资源充足时的无效切换。如果任务本身形成了互相等待的死循环，释放槽位也无法产生新消息，此时仍按接收超时结束；多方通道应尽量明确指定发送者以减少无关候选。
 
 **对应实测结果（详见第 6.2 节 A1）**：在单槽四任务评审中，`on-demand` 将完成率从 `block` 的 `0/25` 提升至 `25/25`；在双槽资源充足时保持 `25/25` 完成且让位次数降至 `0` 次。
 
@@ -212,17 +216,25 @@ $$\mathrm{Yield}(w) \iff \exists\, u \in \mathcal{P}(w) \cap V_{\mathrm{READY}} 
 | **`without_inheritance`** | 当关闭继承会改变本轮首选任务时，记录同一候选集与时刻下的对照选择（完整序列另跑对照组） |
 | **`immediate_handoffs`** | 统计让位后同一工作流下一次调度直接选中目标任务的次数 |
 
-**优先级继承与自适应打分规则**：在未完成的任务依赖关系 $E_{\mathrm{dag}}^{\mathrm{act}}$ 与当前的消息等待关系 $E_{\mathrm{msg}}^{\mathrm{act}}$ 上，有效优先级沿依赖和等待关系逐层向上传播（基础优先级 $p_{\mathrm{base}}(u) \in [p_{\min},\, p_{\max}]$）：
+**优先级继承与自适应打分规则**：在未完成的任务依赖关系 $`E_{\mathrm{dag}}^{\mathrm{act}}`$ 与当前的消息等待关系 $`E_{\mathrm{msg}}^{\mathrm{act}}`$ 上，有效优先级沿依赖和等待关系逐层向上传播（基础优先级 $`p_{\mathrm{base}}(u) \in [p_{\min},\, p_{\max}]`$）：
 
 ```math
-p_{\mathrm{eff}}(u) = \max\!\left\{\, p_{\mathrm{base}}(u),\; \max_{(v \to u) \in E_{\mathrm{dag}}^{\mathrm{act}} \cup E_{\mathrm{msg}}^{\mathrm{act}}} p_{\mathrm{eff}}(v) \,\right\}
+p_{\mathrm{eff}}(u) =
+\max\!\left\{\, p_{\mathrm{base}}(u),\;
+  \max_{(v \to u) \in E_{\mathrm{dag}}^{\mathrm{act}} \cup E_{\mathrm{msg}}^{\mathrm{act}}} p_{\mathrm{eff}}(v) \,\right\}
 ```
 
-对当前所有满足资源上限的就绪任务 $u$，在采样时刻 $t$ 计算综合调度分：
+对当前所有满足资源上限的就绪任务 $`u`$，在采样时刻 $`t`$ 计算综合调度分：
 
-$$S_{\mathrm{adaptive}}(u, t) = w_p\,p_{\mathrm{eff}}(u) + w_{\mathrm{age}}\,\big(t - t_{\mathrm{ready}}(u)\big) - w_d\,d(u) + w_{\mathrm{res}}\,\mathbb{I}_{\mathrm{resumed}}(u) + w_{\mathrm{need}}\,\mathbb{I}_{\mathrm{needed}}(u)$$
+```math
+\begin{aligned}
+S_{\mathrm{adaptive}}(u, t)
+  &= w_p\,p_{\mathrm{eff}}(u) + w_{\mathrm{age}}\,\big(t - t_{\mathrm{ready}}(u)\big) - w_d\,d(u) \\
+  &\quad + w_{\mathrm{res}}\,\mathbb{I}_{\mathrm{resumed}}(u) + w_{\mathrm{need}}\,\mathbb{I}_{\mathrm{needed}}(u)
+\end{aligned}
+```
 
-其中 $d(u)$ 为任务在依赖图中的深度，$\mathbb{I}_{\mathrm{resumed}}(u)$ 表示是否为让位后恢复运行的任务，$\mathbb{I}_{\mathrm{needed}}(u)$ 表示是否为正在等待消息的任务所直接或间接依赖的目标任务；当任务就绪后的等待时长 $t - t_{\mathrm{ready}}(u) \ge \tau_{\mathrm{age}}$ 时，自动进入超时优先队列并按就绪先后严格先来先服务，防止低优先级后台任务长期得不到执行。当前默认取 $[p_{\min}, p_{\max}] = [-10, 10]$、权重 $(w_p, w_{\mathrm{age}}, w_d, w_{\mathrm{res}}, w_{\mathrm{need}}) = (10, 4, 0.1, 50, 120)$、等待优先阈值 $\tau_{\mathrm{age}} = 1\text{ s}$。优先级继承仅作用于同一工作流的下一次任务分配，不抢占已运行进程；多个工作流同时运行时，优先检查当前没有运行中任务、且距离上次获得工作槽时间最久的自适应工作流。
+其中 $`d(u)`$ 为任务在依赖图中的深度，$`\mathbb{I}_{\mathrm{resumed}}(u)`$ 表示是否为让位后恢复运行的任务，$`\mathbb{I}_{\mathrm{needed}}(u)`$ 表示是否为正在等待消息的任务所直接或间接依赖的目标任务；当任务就绪后的等待时长 $`t - t_{\mathrm{ready}}(u) \ge \tau_{\mathrm{age}}`$ 时，自动进入超时优先队列并按就绪先后严格先来先服务，防止低优先级后台任务长期得不到执行。当前默认取 $`[p_{\min}, p_{\max}] = [-10, 10]`$、权重 $`(w_p, w_{\mathrm{age}}, w_d, w_{\mathrm{res}}, w_{\mathrm{need}}) = (10, 4, 0.1, 50, 120)`$、等待优先阈值 $`\tau_{\mathrm{age}} = 1\text{ s}`$。优先级继承仅作用于同一工作流的下一次任务分配，不抢占已运行进程；多个工作流同时运行时，优先检查当前没有运行中任务、且距离上次获得工作槽时间最久的自适应工作流。
 
 #### 动态内存控制与压力反馈
 
@@ -234,11 +246,17 @@ RelayOS 提供三种调度策略以适配不同约束场景：
 | **`aware`** | 综合优先级、等待时长、依赖深度与是否正在恢复运行；CPU、内存、I/O 任一 PSI 达阈值时将并发限制到 `1` | `block` |
 | **`adaptive`** | 结合优先级继承、长时间等待优先、`cgroup v2` 内存余量与压力反馈动态调整任务分配 | `on-demand` |
 
-开启 `cgroup v2` 用户权限配置后，[资源模块](./src/resources.c)读取当前组及各级父组的 `memory.current`、`memory.high` 和 `memory.max` [4]，取剩余空间最小的一层作为可用余量 $M_{\mathrm{free}}(t)$，并保留至少 `8 MiB` 或最紧限额 `5%` 中的较大值作为安全余量；普通任务与工具任务各自记录最近 `16` 个有效 `memory.peak` 样本，按「历史最大峰值 × `1.25` 与类别下限（`32 / 64 MiB`）的较大值、且不超过任务声明的内存上限」估算单任务需求 $\hat{m}(u)$。
+开启 `cgroup v2` 用户权限配置后，[资源模块](./src/resources.c)读取当前组及各级父组的 `memory.current`、`memory.high` 和 `memory.max` [4]，取剩余空间最小的一层作为可用余量 $`M_{\mathrm{free}}(t)`$，并保留至少 `8 MiB` 或最紧限额 `5%` 中的较大值作为安全余量；普通任务与工具任务各自记录最近 `16` 个有效 `memory.peak` 样本，按「历史最大峰值 × `1.25` 与类别下限（`32 / 64 MiB`）的较大值、且不超过任务声明的内存上限」估算单任务需求 $`\hat{m}(u)`$。
 
-根据以上数据，动态计算目标并发上限 $C_{\mathrm{target}}(t)$（$W$ 为全局工作槽上限，$C_{\min}$ 为保底并发，$s_{\mathrm{busy}}$ 为当前活跃槽数，$M_{\mathrm{buf}}$ 与 $\beta$ 分别为固定与比例安全余量，$\Delta E_{\mathrm{mem}}(t)$ 为 `high/max/oom` 内存事件增量；默认取 $C_{\min} = 1$、$M_{\mathrm{buf}} = 8\text{ MiB}$、$\beta = 0.05$）：
+根据以上数据，动态计算目标并发上限 $`C_{\mathrm{target}}(t)`$（$`W`$ 为全局工作槽上限，$`C_{\min}`$ 为保底并发，$`s_{\mathrm{busy}}`$ 为当前活跃槽数，$`M_{\mathrm{buf}}`$ 与 $`\beta`$ 分别为固定与比例安全余量，$`\Delta E_{\mathrm{mem}}(t)`$ 为 `high/max/oom` 内存事件增量；默认取 $`C_{\min} = 1`$、$`M_{\mathrm{buf}} = 8\text{ MiB}`$、$`\beta = 0.05`$）：
 
-$$C_{\mathrm{target}}(t) = \begin{cases} C_{\min}, & \mathrm{PSI}_{\mathrm{mem}}^{\mathrm{avg10}}(t) \ge \theta_{\mathrm{psi}} \;\lor\; \Delta E_{\mathrm{mem}}(t) > 0 \\[6pt] \mathrm{clip}_{[C_{\min},\, W]}\!\left(s_{\mathrm{busy}} + \left\lfloor \dfrac{M_{\mathrm{free}}(t) - \max(M_{\mathrm{buf}},\, \beta\,M_{\mathrm{ceil}}) - s_{\mathrm{busy}}\hat{m}(u)}{\hat{m}(u)} \right\rfloor\right), & \text{otherwise} \end{cases}$$
+```math
+C_{\mathrm{target}}(t) =
+\begin{cases}
+  C_{\min}, \quad \mathrm{PSI}_{\mathrm{mem}}^{\mathrm{avg10}}(t) \ge \theta_{\mathrm{psi}} \;\lor\; \Delta E_{\mathrm{mem}}(t) > 0 \\[6pt]
+  \mathrm{clip}_{[C_{\min},\, W]}\!\left(s_{\mathrm{busy}} + \left\lfloor \dfrac{M_{\mathrm{free}}(t) - \max(M_{\mathrm{buf}},\, \beta\,M_{\mathrm{ceil}}) - s_{\mathrm{busy}}\hat{m}(u)}{\hat{m}(u)} \right\rfloor\right), \quad \text{otherwise}
+\end{cases}
+```
 
 压力触发时立即降低至目标上限，缓解后每隔至少 `250 ms` 逐步恢复 `1` 个工作槽，避免高负载下并发数频繁波动。调度事件可精确区分容量已满、余量不足、压力限制并发与逐步恢复；其中 `--memory-mib` 用于设定调度器内存预算，内核级硬限制由已配置的 `cgroup v2` 控制器执行。
 
@@ -253,11 +271,15 @@ $$C_{\mathrm{target}}(t) = \begin{cases} C_{\min}, & \mathrm{PSI}_{\mathrm{mem}}
 3. **先看容量，再看前缀**：取并发占比与 KV 预留占比的较大者作为后端负载，仅在距最低负载不超过 `25` 个百分点的候选后端中比较最长相同前缀长度；每后端保留最近 `8` 个不同成功上下文，满 `60` 秒失效。
 4. **过载降速与逐步恢复**：收到 HTTP `429` 或 `503` 时进入 `1` 秒冷却并将并发上限减半（最低为 `1`），冷却期内再次过载仅延长冷却；冷却后成功请求每秒最多恢复 `1` 个槽，重试次数受工作流额度约束。
 
-**相近负载范围内的 KV 前缀路由**：记当前可用后端集合为 $\mathcal{F}(u,t)$，每个后端的综合负载率取并发占比与 KV 预留占比中的较大值 $\ell_j(t) = \max\big(u_j(t)/L_j(t),\, K_{\mathrm{res},j}(t)/K_{\mathrm{cap},j}\big)$，最低负载后端记为 $j_0$。路由器仅在与最低负载相差不超过松弛带宽 $\delta$ 的候选后端中，选择近期历史窗口 $\mathcal{H}_j^{(H)}$（有效期 $T_{\mathrm{ttl}}$）内相同前缀最长的后端（默认取 $\delta = 0.25$、$H = 8$、$T_{\mathrm{ttl}} = 60\text{ s}$）：
+**相近负载范围内的 KV 前缀路由**：记当前可用后端集合为 $`\mathcal{F}(u,t)`$，每个后端的综合负载率取并发占比与 KV 预留占比中的较大值 $`\ell_j(t) = \max\big(u_j(t)/L_j(t),\, K_{\mathrm{res},j}(t)/K_{\mathrm{cap},j}\big)`$，最低负载后端记为 $`j_0`$。路由器仅在与最低负载相差不超过松弛带宽 $`\delta`$ 的候选后端中，选择近期历史窗口 $`\mathcal{H}_j^{(H)}`$（有效期 $`T_{\mathrm{ttl}}`$）内相同前缀最长的后端（默认取 $`\delta = 0.25`$、$`H = 8`$、$`T_{\mathrm{ttl}} = 60\text{ s}`$）：
 
-$$j^*(u,t) = \arg\max_{\substack{j \in \mathcal{F}(u,t) \\ \ell_j(t) \le \ell_{j_0}(t) + \delta}} \; \max_{\substack{h \in \mathcal{H}_j^{(H)} \\ t - t_h < T_{\mathrm{ttl}}}} \mathrm{LCP}_{\mathrm{bytes}}\!\big(h,\, C(u)\big)$$
+```math
+j^*(u,t) =
+\arg\max_{\substack{j \in \mathcal{F}(u,t) \\ \ell_j(t) \le \ell_{j_0}(t) + \delta}} \;
+  \max_{\substack{h \in \mathcal{H}_j^{(H)} \\ t - t_h < T_{\mathrm{ttl}}}} \mathrm{LCP}_{\mathrm{bytes}}\!\big(h,\, C(u)\big)
+```
 
-若多个后端前缀匹配字节相同，则依次按更低负载 $\ell_j(t)$ 与更少累计分配次数决定先后。运行时仅保存前缀索引信息，完整输入仍发送给推理服务且每次按完整需求预留容量，实际 KV 内容由推理服务管理，匹配次数、服务端缓存命中率与真实整体耗时分开报告。
+若多个后端前缀匹配字节相同，则依次按更低负载 $`\ell_j(t)`$ 与更少累计分配次数决定先后。运行时仅保存前缀索引信息，完整输入仍发送给推理服务且每次按完整需求预留容量，实际 KV 内容由推理服务管理，匹配次数、服务端缓存命中率与真实整体耗时分开报告。
 
 **对应实测结果（详见第 6.2 节 A3 与第 6.4 节 C1）**：在双逻辑后端离线对照（A3）中，查看近期历史的 `on` 策略使前缀匹配请求数达到只看负载时的 **4.0 倍**（`40/70` vs `10/70`）；在单卡 A100 四框架高并发推理对照（C1）中，`4` 至 `32` workers 档位下四框架吞吐差距均 `< 0.67%`，服务端前缀缓存命中率均为 `96.36%`。
 
