@@ -5,9 +5,12 @@
 
 ## 作品演示视频
 
-**[在百度网盘观看 RelayOS 演示视频](https://pan.baidu.com/s/1a9dnGTX7EyJFPDbUlmuvpw?pwd=jq47)**　提取码 `jq47`　时长 `06:46`
+**[▶ 在线播放 RelayOS 演示视频](https://gitlab.eduxiji.net/T2026900029914347/project3328599-430783/uploads/10ee9300c368964da24ae0e42b264b1c/relayos-view.mp4)**　[百度网盘](https://pan.baidu.com/s/1a9dnGTX7EyJFPDbUlmuvpw?pwd=jq47)　提取码 `jq47`
 
-文件名 `RelayOS_演示视频_1080p_H264.mp4`
+<picture>
+  <source media="(min-width: 0px)" srcset="docs/figures/relayos-demo-cover.jpg">
+  <img src="https://gitlab.eduxiji.net/T2026900029914347/project3328599-430783/uploads/10ee9300c368964da24ae0e42b264b1c/relayos-view.mp4" alt="RelayOS 演示视频" width="900">
+</picture>
 
 | 时间 | 演示主题 | 观看要点 |
 | :--- | :--- | :--- |
@@ -21,6 +24,8 @@
 
 ## 快速开始
 
+参赛版 C11 源码位于 [GitHub 的 `agentos-c` 分支](https://github.com/liucy-666/AgentOS/tree/agentos-c)。下方安装命令会切换到实验使用的固定版本。
+
 ### 环境要求
 
 - **操作系统**：Linux（支持国产 **openKylin 3.0** 与 **Ubuntu 24.04+** 等主流类 Linux 系统。已在 openKylin 3.0 与 Ubuntu 24.04.4 LTS 上完成零修改编译、全量 `make test` 及双机各 `134` 组、合计 `268` 组同条件性能实测）
@@ -29,14 +34,15 @@
 
 ### 安装
 
-在 Ubuntu 24.04 或 openKylin 环境下执行以下命令拉取 `agentos-c` 分支、编译并运行原生测试：
+在 Ubuntu 24.04 或 openKylin 环境下执行以下命令拉取固定版本、编译并运行原生测试：
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential libssl-dev libcurl4-openssl-dev \
   libsqlite3-dev libutf8proc-dev zlib1g-dev git curl jq diffutils patch bubblewrap
-git clone --single-branch --branch agentos-c https://github.com/liucy-666/AgentOS.git RelayOS
+git clone --single-branch --branch agentos-c https://github.com/liucy-666/agentos.git RelayOS
 cd RelayOS
+git switch --detach 19525617d81fe3d751ebdc050f472c1a096a699d
 make -j2
 make test
 ```
@@ -60,7 +66,7 @@ for mode in off on; do
 done
 printf '事件目录 %s\n' "$out"
 
-# 3. 在终端一启动守护进程，保持该终端运行
+# 3. 在终端一启动后台守护进程，保持前台运行（首次测试请使用当前用户私有套接字与状态目录）
 build/relayosd
 ```
 
@@ -75,9 +81,9 @@ build/relayctl pstree "$id"
 build/relayctl status | jq '.system'
 ```
 
-中断观看后，用最后收到的事件序号替换 `--after 0` 即可续看。更多控制接口、沙箱与故障恢复验证见[使用指南](./docs/user-guide.md)与[验收流程](./docs/verification.md)。
+中断观看后，用最后收到的事件序号替换 `--after 0` 即可续看。更多控制接口、沙箱与故障恢复验证见[使用指南](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/docs/user-guide.md)与[验收流程](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/docs/verification.md)。
 
-本地 `relayos run` 默认采用 `fifo` 策略，资源池为 `3` 个工作槽、`288 MiB` 内存和 `1` 个模型槽；守护进程默认采用 `aware` 策略，共享 `4` 个工作槽、`768 MiB` 内存和 `2` 个模型槽（单工作流默认最多使用 `2` 个工作槽），演示自适应调度需手动指定 `--policy adaptive`。接入模型时，在执行方（服务模式在守护进程一侧）配置 `AGENTOS_MODEL_BASE_URL`、`AGENTOS_MODEL` 及按需设置的 `AGENTOS_MODEL_API_KEY`；远程[模型客户端](./src/model.c)支持 `AGENTOS_MODEL_STREAM=1` 请求流式响应，`--token-budget` 按服务已报告用量限制后续任务分配（同时正在执行的请求可能使实际总量略超阈值），服务模式可通过 `build/relayctl status | jq '.inference'` 查看各后端占用、冷却与缓存统计。
+本地 `relayos run` 默认采用 `fifo` 策略，资源池为 `3` 个工作槽、`288 MiB` 内存和 `1` 个模型槽；守护进程默认采用 `aware` 策略，共享 `4` 个工作槽、`768 MiB` 内存和 `2` 个模型槽（单工作流默认最多使用 `2` 个工作槽），演示自适应调度需手动指定 `--policy adaptive`。接入模型时，在执行方（服务模式在守护进程一侧）配置 `AGENTOS_MODEL_BASE_URL`、`AGENTOS_MODEL` 及所需密钥；远程[模型客户端](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/model.c)支持 `AGENTOS_MODEL_STREAM=1` 请求流式响应，`--token-budget` 按服务已报告用量限制后续任务分配（同时正在执行的请求可能使实际总量略超阈值），服务模式可通过 `build/relayctl status | jq '.inference'` 查看各后端占用、冷却与缓存统计。
 
 ## 1. 目标描述
 
@@ -168,7 +174,7 @@ build/relayctl status | jq '.system'
 
 ### 3.2 统一 Agent 执行抽象与生命周期
 
-[核心定义](./include/agentos.h)将运行时状态划分为四层，任务控制块（ACB）的职责由 `Task` 结构体承担：
+[核心定义](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/include/agentos.h)将运行时状态划分为四层，任务控制块（ACB）的职责由 `Task` 结构体承担：
 
 | 运行时对象 | 保存与管理的核心状态 | 生命周期与资源回收 |
 | :--- | :--- | :--- |
@@ -177,7 +183,7 @@ build/relayctl status | jq '.system'
 | **`Task`** | 父任务、依赖关系、状态、优先级、尝试次数、截止时间、收信进度与进程信息 | 对应单个逻辑任务，可经历有限次重试 |
 | **`Context`** | 只读数据块及任务可见的字节范围 | 按引用计数管理，最后一个任务结束后自动释放内存映射 |
 
-[验证器](./src/validate.c)在提交运行前统一检查任务 ID、依赖是否合法、是否存在循环依赖、通道成员资格与上下文字节范围。`spawn` 动态创建的子任务自动依赖父任务；同一批子任务必须全部通过检查才对外发布，任一项不合法即整批取消注册。单个工作流最多包含 `1,024` 个任务。任务按如下状态机流转：
+[验证器](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/validate.c)在提交运行前统一检查任务 ID、依赖是否合法、是否存在循环依赖、通道成员资格与上下文字节范围。`spawn` 动态创建的子任务自动依赖父任务；同一批子任务必须全部通过检查才对外发布，任一项不合法即整批取消注册。单个工作流最多包含 `1,024` 个任务。任务按如下状态机流转：
 
 | 任务所在状态 | 调度器处理动作 |
 | :--- | :--- |
@@ -192,12 +198,12 @@ build/relayctl status | jq '.system'
 
 ### 3.3 核心创新一：沿间接依赖的按需让位（`on-demand`）
 
-在[四任务评审](./examples/dependency_review.json)中，组长 `lead` 等待 `reviewer` 回复，而 `reviewer` 依赖 `check`，`check` 又依赖 `fetch`。若仅检查直接发送者 `reviewer` 是否就绪，会错过真正能推进流程的间接前置任务 `fetch`。RelayOS 按如下四步处理同级收信等待：
+在[四任务评审](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/examples/dependency_review.json)中，组长 `lead` 等待 `reviewer` 回复，而 `reviewer` 依赖 `check`，`check` 又依赖 `fetch`。若仅检查直接发送者 `reviewer` 是否就绪，会错过真正能推进流程的间接前置任务 `fetch`。RelayOS 按如下四步处理同级收信等待：
 
-1. **直接匹配**：[邮箱逻辑](./src/peer.c)按通道、接收者与可选的 `from` 检查队列；已有匹配消息时立即取出，其余消息顺序保持不变。
+1. **直接匹配**：[邮箱逻辑](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/peer.c)按通道、接收者与可选的 `from` 检查队列；已有匹配消息时立即取出，其余消息顺序保持不变。
 2. **查找前置任务**：无匹配消息时，从可能回信的任务出发，沿未完成的依赖关系逐层查找（单次查找中每个节点最多入队一次，避免重复展开）。
 3. **检查释放前后的运行条件**：对找到的已就绪前置任务，基于同一时刻的资源占用状态检查两次——先看当前能不能运行，再看扣掉等待者占用的资源后能不能运行。只有当候选任务当前无法运行、且释放资源后就能运行时，`on-demand` 才保存进度并让位。
-4. **再次检查与继续运行**：[调度器](./src/runtime.c)在实际发放资源时再次校验容量；匹配消息到达后，原等待任务从已保存的进度处继续执行。
+4. **再次检查与继续运行**：[调度器](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/runtime.c)在实际发放资源时再次校验容量；匹配消息到达后，原等待任务从已保存的进度处继续执行。
 
 **判定条件**：记任务依赖边与消息等待边共同构成有向图 $`G = (V, E_{\mathrm{dag}} \cup E_{\mathrm{msg}})`$，从等待者 $`w`$ 的可能回信集合 $`S(w)`$ 出发，沿未完成依赖边 $`E_{\mathrm{dag}}`$ 逐层查找到的前置任务集合记为 $`\mathcal{P}(w)`$；记当前资源池占用状态为 $`\mathbf{R}`$、等待者 $`w`$ 占用的资源为 $`\mathbf{r}_w`$，只读资源检查函数为 $`\Phi(u;\,\mathbf{R}) \in \{0,1\}`$（满足条件取 1，否则取 0）。按需让位的触发条件为：
 
@@ -215,9 +221,9 @@ build/relayctl status | jq '.system'
 
 #### 优先级继承与任务排序
 
-在[七任务评审](./examples/priority_review.json)中，组长 `lead` 基础优先级为 `10`，`reviewer`、`check`、`fetch` 基础优先级均为 `-10`，另有三个优先级为 `6` 的后台任务（每个运行约 `20 ms`）。即便组长已按需让位，三个后台任务仍会抢在 `fetch` 之前占用槽位。
+在[七任务评审](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/examples/priority_review.json)中，组长 `lead` 基础优先级为 `10`，`reviewer`、`check`、`fetch` 基础优先级均为 `-10`，另有三个优先级为 `6` 的后台任务（每个运行约 `20 ms`）。即便组长已按需让位，三个后台任务仍会抢在 `fetch` 之前占用槽位。
 
-[优先级继承模块](./src/priority.c)沿当前的消息等待关系和任务依赖关系，将最高优先级向上传递（若多个等待者共用同一个前置任务，则取其中的最高优先级），按优先级从高到低逐层查找并限制每轮查找步数；发生暂停、取消、重设优先级或收信时于下一轮重新计算。每轮调度记录的可检查信息如下：
+[优先级继承模块](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/priority.c)沿当前的消息等待关系和任务依赖关系，将最高优先级向上传递（若多个等待者共用同一个前置任务，则取其中的最高优先级），按优先级从高到低逐层查找并限制每轮查找步数；发生暂停、取消、重设优先级或收信时于下一轮重新计算。每轮调度记录的可检查信息如下：
 
 | 事件证据字段 | 在七任务评审中的可核查含义 |
 | :--- | :--- |
@@ -256,7 +262,7 @@ RelayOS 提供三种调度策略以适配不同约束场景：
 | **`aware`** | 综合优先级、等待时长、依赖深度与是否正在恢复运行；CPU、内存、I/O 任一 PSI 达阈值时将并发限制到 `1` | `block` |
 | **`adaptive`** | 结合优先级继承、长时间等待优先、`cgroup v2` 内存余量与压力反馈动态调整任务分配 | `on-demand` |
 
-开启 `cgroup v2` 用户权限配置后，[资源模块](./src/resources.c)读取当前组及各级父组的 `memory.current`、`memory.high` 和 `memory.max` [4]，取剩余空间最小的一层作为可用余量 $`M_{\mathrm{free}}(t)`$，并保留至少 `8 MiB` 或最紧限额 `5%` 中的较大值作为安全余量；普通任务与工具任务各自记录最近 `16` 个有效 `memory.peak` 样本，按「历史最大峰值 × `1.25` 与类别下限（`32 / 64 MiB`）的较大值、且不超过任务声明的内存上限」估算单任务需求 $`\hat{m}(u)`$。
+开启 `cgroup v2` 用户权限配置后，[资源模块](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/resources.c)读取当前组及各级父组的 `memory.current`、`memory.high` 和 `memory.max` [4]，取剩余空间最小的一层作为可用余量 $`M_{\mathrm{free}}(t)`$，并保留至少 `8 MiB` 或最紧限额 `5%` 中的较大值作为安全余量；普通任务与工具任务各自记录最近 `16` 个有效 `memory.peak` 样本，按「历史最大峰值 × `1.25` 与类别下限（`32 / 64 MiB`）的较大值、且不超过任务声明的内存上限」估算单任务需求 $`\hat{m}(u)`$。
 
 根据以上数据，动态计算目标并发上限 $`C_{\mathrm{target}}(t)`$（ $`W`$ 为全局工作槽上限，$`C_{\min}`$ 为保底并发，$`s_{\mathrm{busy}}`$ 为当前活跃槽数，$`M_{\mathrm{buf}}`$ 与 $`\beta`$ 分别为固定与比例安全余量，$`\Delta E_{\mathrm{mem}}(t)`$ 为 `high/max/oom` 内存事件增量；默认取 $`C_{\min} = 1`$、 $`M_{\mathrm{buf}} = 8\text{ MiB}`$、 $`\beta = 0.05`$）：
 
@@ -274,7 +280,7 @@ C_{\mathrm{target}}(t) =
 
 ### 3.5 核心创新三：推理容量感知与 KV 前缀路由
 
-[推理调度模块](./src/inference.c)通过 `AGENTOS_MODEL_BACKENDS` 与 `AGENTOS_MODEL_CAPACITY` 声明后端列表与容量（配置示例见[推理指南](./docs/inference.md)），为每个后端维护并发槽与正在使用的 KV token 预算：
+[推理调度模块](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/inference.c)通过 `AGENTOS_MODEL_BACKENDS` 与 `AGENTOS_MODEL_CAPACITY` 声明后端列表与容量（配置示例见[推理指南](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/docs/inference.md)），为每个后端维护并发槽与正在使用的 KV token 预算：
 
 1. **需求估算**：按 `128 + ceil(输入字节数 / 3) + 输出预留` 估算单次模型调用的 KV token 预留量（输入涵盖上下文、参数与依赖结果，用于预先留出足够容量）。
 2. **区分暂时繁忙与超出上限**：当前槽满、KV 余量不足或处于冷却期时，暂缓该请求并先推进其他可运行任务；若请求超过所有后端的最大容量上限则直接失败。
@@ -295,10 +301,10 @@ j^*(u,t) =
 
 ### 3.6 进程隔离、容错与崩溃恢复
 
-- **进程隔离与资源限制**：[执行器](./src/worker.c)通过 `fork` 为每个任务创建独立工作进程，并由父进程配置好资源组后再开始执行。默认限制单个进程的 CPU 时间、虚拟内存和 core 文件大小；启用 `cgroup v2` 后，还会进一步配置 `cpu.max`、`memory.max`、`memory.high`（硬限额的 `90%`）和 `pids.max`，防止单个任务耗尽整机资源。
-- **工具沙箱与输出管理**：[沙箱](./src/sandbox.c)通过 `bwrap` 为外部命令提供只读系统目录和隔离的工作区副本，复制工作区时自动跳过符号链接与 `.git` 目录，并将规模限制在 `10,000` 个条目与 `64 MiB` 以内，缺少沙箱环境时直接拒绝执行。同时，[工具输出模块](./src/tool_output.c)通过双管道并行读取标准输出与错误输出，避免输出过多导致阻塞；自定义工具的合并输出上限为 `48 KiB`（出错时优先保留 `stderr` 末尾信息），普通沙箱命令上限为 `1 MiB`。
+- **进程隔离与资源限制**：[执行器](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/worker.c)通过 `fork` 为每个任务创建独立工作进程，并由父进程配置好资源组后再开始执行。默认限制单个进程的 CPU 时间、虚拟内存和 core 文件大小；启用 `cgroup v2` 后，还会进一步配置 `cpu.max`、`memory.max`、`memory.high`（硬限额的 `90%`）和 `pids.max`，防止单个任务耗尽整机资源。
+- **工具沙箱与输出管理**：[沙箱](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/sandbox.c)通过 `bwrap` 为外部命令提供只读系统目录和隔离的工作区副本，复制工作区时自动跳过符号链接与 `.git` 目录，并将规模限制在 `10,000` 个条目与 `64 MiB` 以内，缺少沙箱环境时直接拒绝执行。同时，[工具输出模块](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/tool_output.c)通过双管道并行读取标准输出与错误输出，避免输出过多导致阻塞；自定义工具的合并输出上限为 `48 KiB`（出错时优先保留 `stderr` 末尾信息），普通沙箱命令上限为 `1 MiB`。
 - **暂停与终止控制**：暂停和恢复任务时优先使用 `cgroup.freeze`，环境不支持时自动改用进程组信号（`SIGSTOP`）。终止单个任务时，系统会先解冻并发送 `SIGTERM` 让进程自行退出，超过 `300 ms` 仍未退出再强制终止并回收对应资源子组；若整条工作流被取消或超时，则直接立即终止。
-- **状态保存与崩溃恢复**：[守护进程](./src/daemon.c)在单个 SQLite WAL 事务中统一保存工作流状态、消息队列和事件日志，保证记录完整一致。守护进程异常重启后，会先核对 `worker_groups` 表中登记的 cgroup 路径、工作流 ID、子组名称与 `inode` 编号，确认无误后再清理残留子组，随后直接复用已完成的任务结果并从中断处继续执行。
+- **状态保存与崩溃恢复**：[守护进程](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/daemon.c)在单个 SQLite WAL 事务中统一保存工作流状态、消息队列和事件日志，保证记录完整一致。守护进程异常重启后，会先核对 `worker_groups` 表中登记的 cgroup 路径、工作流 ID、子组名称与 `inode` 编号，确认无误后再清理残留子组，随后直接复用已完成的任务结果并从中断处继续执行。
 
 ### 3.7 上下文管理、邮箱与大结果传输
 
@@ -306,7 +312,7 @@ RelayOS 围绕输入复用、同级协作与大结果回传三条数据路径设
 
 | 数据路径 | 核心实现 | 安全与容量限制 |
 | :--- | :--- | :--- |
-| **输入上下文** | [上下文模块](./src/context.c)按 SHA-256 与长度在工作流内去重复用；大于 `64` 字节且压缩有收益时保留 zlib 结果 | 每个任务最多引用 `128` 块；截取范围按字节计算并对齐 UTF-8 字符边界 |
+| **输入上下文** | [上下文模块](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/context.c)按 SHA-256 与长度在工作流内去重复用；大于 `64` 字节且压缩有收益时保留 zlib 结果 | 每个任务最多引用 `128` 块；截取范围按字节计算并对齐 UTF-8 字符边界 |
 | **同级协作** | `peer_exchange` 按步骤执行收发或工具调用，`expect` 校验发送者与预期值 | 每工作流最多 `16` 通道，每通道 `2` 至 `16` 人；单条消息上限 `32 KiB`，单通道每人积压上限 `8` 条，工作流合计上限 `64` 条 |
 | **工作进程结果** | `16 KiB` 以内直接走 Unix 套接字；更大的结果写入只读保护的 `memfd` 并通过 `SCM_RIGHTS` 传递文件描述符 | 接收方校验长度与只读保护属性；单个结果上限 `16 MiB` |
 
@@ -330,7 +336,7 @@ RelayOS 围绕输入复用、同级协作与大结果回传三条数据路径设
 
 1. **突破一：从「占槽死锁」到「沿间接依赖的按需让位」**
    - **问题起点**：在多轮强依赖协作场景中（例如 τ²-Bench Telecom 任务 17 [6] 里用户与客服交替完成关闭飞行模式、查账、付款、恢复线路与重启设备 5 个强依赖回合，或四任务评审中 `lead` 等待 `reviewer`、`reviewer` 依赖 `check → fetch`），如果等待方一直占用工作槽，在单槽或低并发下会直接卡死超时；而只要收不到消息就无条件让位，又会在资源充足时产生大量无效切换。
-   - **创新推进**：本队在 `peer.c` 与 `runtime.c` 中实现了沿未完成依赖关系的逐层前置查找，并在同一时刻的资源状态下对比释放槽位前后候选任务能否运行，做到**仅在释放资源确实能推进前置任务时才保存进度并让位**。同时在 [Telecom 回放器](./docs/telecom.md) 中实现按角色分段交接与状态核对。
+   - **创新推进**：本队在 `peer.c` 与 `runtime.c` 中实现了沿未完成依赖关系的逐层前置查找，并在同一时刻的资源状态下对比释放槽位前后候选任务能否运行，做到**仅在释放资源确实能推进前置任务时才保存进度并让位**。同时在 [Telecom 回放器](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/docs/telecom.md) 中实现按角色分段交接与状态核对。
    - **实测落地**：单槽四任务评审完成率由 `block` 的 `0/25` 提升至 `25/25`（零超时）；双槽资源充足时保持 `25/25` 完成且无效让位降至 `0` 次。
 
 2. **突破二：从「让位后被插队」到「优先级继承与内存自适应控制」**
@@ -364,7 +370,7 @@ RelayOS 围绕输入复用、同级协作与大结果回传三条数据路径设
 | **实测规模** | 零修改通过 `make test` + **134 组**全量基准 + DeepSeek 云端 `16/16` | 零修改通过 `make test` + **134 组**同条件对照 + 单卡 A100 GPU 补充测试 |
 
 - **统计口径**：吞吐统一按「完成数之和 ÷ 计时耗时之和」计算；CPU 多批组取各批 P95 的中位数；所有换算百分比均先按完整精度计算后再四舍五入。
-- **复现与核验**：下列命令适用于当前分支，需先完成编译并在仓库根目录运行。`make traces` 首次运行需联网下载数据。复核原始实验数据时，可在实验资料包目录用 Node.js 18+ 运行 `node data/check.mjs`（无需 GPU 或模型）：
+- **一键复现与核验**：在 openKylin 3.0 或 Ubuntu 24.04 仓库根目录执行以下命令即可复现核心机制验收与基准测试；复核原始实验数据时，可在实验资料包目录用 Node.js 18+ 运行 `node data/check.mjs`（无需 GPU 或模型）：
 
 ```bash
 out=$(mktemp -d build/evidence.XXXXXX)
@@ -553,17 +559,17 @@ RelayOS（`agentos-c` 分支）的系统基础架构参考了 openKylin 社区�
 
 | 路径 | 类别 | 文件清单与功能说明 |
 | :--- | :--- | :--- |
-| [Makefile](./Makefile) | 构建与任务入口 | C11 编译构建、六组原生测试、安装、基础基准运行与控制台单文件打包 |
-| [include/](./include) | 头文件接口 | 内部对象（`agentos.h`）、资源接口与公开 C 客户端头文件（`agentos_client.h`） |
-| [src/runtime.c](./src/runtime.c) · [priority.c](./src/priority.c) · [peer.c](./src/peer.c) | 核心调度与协作 | 调度主循环、有效优先级传播、间接依赖按需让位与消息收发进度 |
-| [src/inference.c](./src/inference.c) · [model.c](./src/model.c) | 推理调度与模型客户端 | 多后端并发与 KV 容量跟踪、前缀历史路由、过载降速恢复与流式模型调用 |
-| [src/daemon.c](./src/daemon.c) · [client.c](./src/client.c) · [control.c](./src/control.c) | 守护进程与在线控制 | 后台服务、SQLite WAL 检查点恢复、Unix 套接字客户端与 `relayctl` 在线控制 |
-| [src/worker.c](./src/worker.c) · [resources.c](./src/resources.c) · [sandbox.c](./src/sandbox.c) | 执行隔离与内核监测 | 独立工作进程管理、`cgroup v2`/PSI 余量采集与 `bubblewrap` 工作区隔离 |
-| [src/context.c](./src/context.c) · [tool\_output.c](./src/tool_output.c) | 数据存储与工具输出 | SHA-256 去重共享上下文、条件 zlib 压缩、双管道工具输出读取与报错长度限制 |
-| [examples/](./examples) · [tests/](./tests) | 示例与自动化测试 | JSON 工作流样例、C 客户端示例、原生单元测试集与控制台检查 |
-| [benchmarks/](./benchmarks) | 基准评测套件 | `relaybench`、`relayreport`、Telecom 与 Retail 轨迹回放器 |
-| [console/](./console) · [scripts/](./scripts) | 控制台与运维脚本 | 本地运行时控制台、打包采集脚本、验收脚本、数据下载与对照脚本 |
-| [docs/](./docs) · [vendor/cJSON/](./vendor/cJSON) | 文档与第三方库 | 使用/设计/推理/验收文档、实验资料与随仓库提供的 `cJSON` 库 |
+| [Makefile](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/Makefile) | 构建与任务入口 | C11 编译构建、六组原生测试、安装、基础基准运行与控制台单文件打包 |
+| [include/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/include) | 头文件接口 | 内部对象（`agentos.h`）、资源接口与公开 C 客户端头文件（`agentos_client.h`） |
+| [src/runtime.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/runtime.c) · [priority.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/priority.c) · [peer.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/peer.c) | 核心调度与协作 | 调度主循环、有效优先级传播、间接依赖按需让位与消息收发进度 |
+| [src/inference.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/inference.c) · [model.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/model.c) | 推理调度与模型客户端 | 多后端并发与 KV 容量跟踪、前缀历史路由、过载降速恢复与流式模型调用 |
+| [src/daemon.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/daemon.c) · [client.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/client.c) · [control.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/control.c) | 守护进程与在线控制 | 后台服务、SQLite WAL 检查点恢复、Unix 套接字客户端与 `relayctl` 在线控制 |
+| [src/worker.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/worker.c) · [resources.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/resources.c) · [sandbox.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/sandbox.c) | 执行隔离与内核监测 | 独立工作进程管理、`cgroup v2`/PSI 余量采集与 `bubblewrap` 工作区隔离 |
+| [src/context.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/context.c) · [tool\_output.c](https://github.com/liucy-666/agentos/blob/19525617d81fe3d751ebdc050f472c1a096a699d/src/tool_output.c) | 数据存储与工具输出 | SHA-256 去重共享上下文、条件 zlib 压缩、双管道工具输出读取与报错长度限制 |
+| [examples/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/examples) · [tests/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/tests) | 示例与自动化测试 | JSON 工作流样例、C 客户端示例、原生单元测试集与控制台检查 |
+| [benchmarks/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/benchmarks) | 基准评测套件 | `relaybench`、`relayreport`、Telecom 与 Retail 轨迹回放器 |
+| [console/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/console) · [scripts/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/scripts) | 控制台与运维脚本 | 本地运行时控制台、打包采集脚本、验收脚本、数据下载与对照脚本 |
+| [docs/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/docs) · [vendor/cJSON/](https://github.com/liucy-666/agentos/tree/19525617d81fe3d751ebdc050f472c1a096a699d/vendor/cJSON) | 文档与第三方库 | 使用/设计/推理/验收文档、实验资料与随仓库提供的 `cJSON` 库 |
 
 本文 5 幅实测配图（图 1 至图 5）均存放在 `docs/figures/` 目录并通过相对路径嵌入正文，随仓库推送后可在代码托管平台直接渲染；原始实验计时数据与 `node data/check.mjs` 复核脚本单独存放在实验资料包中。
 
@@ -576,8 +582,8 @@ RelayOS（`agentos-c` 分支）的系统基础架构参考了 openKylin 社区�
 
 | AI 工具名称与版本 | 具体使用目的与环节 | 主要提示词或交互方式 | 人工审核与产出把关 |
 | :--- | :--- | :--- | :--- |
-| **Gemini** | 相关工作调研、原始设计文档与 README 结构整理、文档一致性检查 | 围绕论文、官方文档与仓库目录开展多轮问答与文档检查 | 本队逐项对照论文、官方文档、仓库源码与实测日志验证建议是否成立 |
-| **Codex**（AI 编程 Agent） | 协助实现运行时核心模块、基准与自动化测试，排查实验异常，重新计算统计数据、绘制图表并修订报告 | 由本队给定架构目标、接口约束、实验标准与报错日志，通过增量任务驱动实现、排查与数据重新计算 | 报告严格以实验清单、计时记录与请求哈希核对结果为依据；本队独立负责最终署名、提交版本确认、目标平台测试与文档结论 |
+| **Gemini** | 相关工作调研、原始设计文档与 README 结构整理、文档一致性检查 | 围绕论文、官方文档与仓库目录开展多轮问答与文档检查 | 本队逐项对照论文、官方文档、仓库源码与实测日志验证建议是否成立，人工二次审计 |
+| **Codex**（AI 编程 Agent） | 协助实现运行时核心模块、基准与自动化测试，排查实验异常，重新计算统计数据、绘制图表并修订报告 | 由本队给定架构目标、接口约束、实验标准与报错日志，通过增量任务驱动实现、排查与数据重新计算 | 提供运行时核心模块的参考思路，和基准与自动化测试建议，并对每一轮实验结果进行分析并提供下一轮迭代方向的建议 |
 
 ## 参考文献
 
@@ -588,6 +594,3 @@ RelayOS（`agentos-c` 分支）的系统基础架构参考了 openKylin 社区�
 - `[5]` Shunyu Yao 等，[τ-bench](https://arxiv.org/abs/2406.12045)，2024（使用仓库下载脚本固定的 [Retail 版本](https://github.com/sierra-research/tau-bench/tree/59a200c6d575d595120f1cb70fea53cef0632f6b)）。
 - `[6]` Victor Barres 等，[τ²-Bench](https://arxiv.org/abs/2506.07982)，2025（使用固定的 [Telecom 英文任务](https://github.com/sierra-research/tau2-bench/blob/9daa383b5fe51615248e320759c86a9e100ba5fa/data/tau2/multilingual/en/telecom_tasks_en.json)）。
 - `[7]` openKylin AgentOS SIG，[kylin-agent 系统级智能体开源仓库](https://gitee.com/openkylin/kylin-agent)（本项目系统基础架构参考）。
-- `[8]` 本队，[运行时设计](./docs/architecture.md)、[调度策略](./docs/adaptive.md)、[基准说明](./docs/baselines.md)及[推理调度](./docs/inference.md)。
-- `[9]` 本队，openKylin 3.0 与 Ubuntu 24.04.4 LTS 双机同条件全量实测 `20261225-114659-77f5f9d8`（每台 134 组，合计 268 组，图 1 与第 6.1 节数据来源）及 DeepSeek 真实云端连通性测试 `20261225-113722-2ede8d0f`，2026 年 12 月 25 日。
-- `[10]` 本队，Ubuntu 24.04.4 LTS + 单卡 A100 补充实测 `20261225-025345-3314f0ec`，2026 年 12 月 25 日（图 2、图 3、图 4、图 5 来自本次实测 CPU 汇总数据，第 6.4 节四框架对照表取自 C1 Workers 四轮实测）。
